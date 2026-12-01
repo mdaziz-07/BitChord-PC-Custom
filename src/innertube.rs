@@ -127,3 +127,125 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
         })
         .ok_or_else(|| anyhow::anyhow!("no audio stream in visionOS player response"))
 }
+
+/// The most-replayed ("best part") window of a track from YouTube's heatmap, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BestPart {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Ask YouTube's WEB `/next` endpoint for the track's Most Replayed heatmap and pick its peak window.
+pub async fn best_part(http: &reqwest::Client, video_id: &str) -> anyhow::Result<Option<BestPart>> {
+    let body = json!({
+        "context": {"client": {
+            "clientName": "WEB",
+            "clientVersion": "2.20250101.00.00",
+            "hl": "en",
+            "gl": "US",
+        }},
+        "videoId": video_id,
+    });
+    let resp: Value = http
+        .post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header("Origin", "https://www.youtube.com")
+        .timeout(std::time::Duration::from_secs(6))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(parse_best_part(&resp))
+}
+
+fn find_heatmap(v: &Value) -> Option<&[Value]> {
+    match v {
+        Value::Object(m) => {
+            if let Some(ml) = m.get("markersList")
+                && ml["markerType"] == "MARKER_TYPE_HEATMAP"
+                && let Some(arr) = ml["markers"].as_array()
+            {
+                return Some(arr.as_slice());
+            }
+            m.values().find_map(find_heatmap)
+        }
+        Value::Array(a) => a.iter().find_map(find_heatmap),
+        _ => None,
+    }
+}
+
+fn millis(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn parse_best_part(resp: &Value) -> Option<BestPart> {
+    let raw = find_heatmap(resp)?;
+    let markers: Vec<(f64, f64, f64)> = raw
+        .iter()
+        .filter_map(|m| {
+            let s = millis(&m["startMillis"])? / 1000.0;
+            let d = millis(&m["durationMillis"])? / 1000.0;
+            let score = m["intensityScoreNormalized"].as_f64()?;
+            Some((s, s + d, score))
+        })
+        .collect();
+    let n = markers.len();
+    if n < 6 {
+        return None;
+    }
+    // Opening ~5% of buckets is almost always normalized to 1.0 because every play starts at 0:00.
+    let min_idx = (n / 20).max(2);
+    let max_idx = n.saturating_sub((n / 30).max(1));
+    if min_idx >= max_idx {
+        return None;
+    }
+    let (peak_i, &(_, _, peak_score)) = markers[min_idx..max_idx]
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.2.total_cmp(&b.2))?;
+    let peak_i = peak_i + min_idx;
+    if peak_score <= 0.15 {
+        return None;
+    }
+    // Expand around the peak while intensity stays >= 90% of the peak, without walking back into the intro.
+    let threshold = peak_score * 0.90;
+    let mut lo = peak_i;
+    while lo > min_idx && markers[lo - 1].2 >= threshold {
+        lo -= 1;
+    }
+    let mut hi = peak_i;
+    while hi + 1 < max_idx && markers[hi + 1].2 >= threshold {
+        hi += 1;
+    }
+    let start = markers[lo].0;
+    let end = markers[hi].1.min(start + 35.0).max((start + 10.0).min(markers[max_idx - 1].1));
+    (end > start + 1.0).then_some(BestPart { start, end })
+}
+
+#[cfg(test)]
+mod heatmap_tests {
+    use super::*;
+
+    #[test]
+    fn skips_intro_spike_and_finds_peak_window() {
+        let mut markers = Vec::new();
+        for i in 0..20 {
+            let score = match i {
+                0 => 1.0,
+                11 => 0.95,
+                10..=12 => 0.92,
+                _ => 0.4,
+            };
+            markers.push(json!({
+                "startMillis": (i * 5000).to_string(),
+                "durationMillis": "5000",
+                "intensityScoreNormalized": score,
+            }));
+        }
+        let v = json!({"a": {"markersList": {"markerType": "MARKER_TYPE_HEATMAP", "markers": markers}}});
+        let best = parse_best_part(&v).unwrap();
+        assert_eq!(best, BestPart { start: 50.0, end: 65.0 });
+    }
+}

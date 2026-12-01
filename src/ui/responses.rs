@@ -314,6 +314,12 @@ impl App {
                     self.segments = Some((video_id, segments));
                 }
             }
+            Resp::BestPart { video_id, best } => {
+                if self.playing_id() == Some(video_id.as_str()) || self.current_id() == Some(video_id.as_str()) {
+                    log::info!("best part for {video_id}: {:?}", best);
+                    self.best_part = Some((video_id, best));
+                }
+            }
             Resp::LyricsExtras { video_id, source, target, extras } => {
                 if self.shown().is_some_and(|t| t.id == video_id) {
                     self.lyrics_extras = Some((video_id, source, target, extras));

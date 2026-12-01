@@ -455,6 +455,8 @@ pub struct App {
     /// SponsorBlock segments for a video, and when one was last skipped.
     segments: Option<(String, Vec<crate::sponsorblock::Segment>)>,
     segment_skipped: f64,
+    /// YouTube's most-replayed ("best part") window for the active track.
+    pub(super) best_part: Option<(String, Option<crate::innertube::BestPart>)>,
     /// Background animation clock: advances only while music plays, so pausing
     /// freezes the motion instead of jumping when resumed.
     bg_time: f64,
@@ -476,6 +478,7 @@ pub struct App {
     np_open: bool,
     np_tab: NpTab,
     queue_open: bool,
+    pub(super) home_lyrics_open: bool,
     fullscreen: bool,
     pub fullscreen_show_info: bool,
     pub window_fullscreen: bool,
@@ -798,6 +801,7 @@ impl App {
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
             segments: None,
             segment_skipped: f64::NEG_INFINITY,
+            best_part: None,
             bg_time: 0.0,
             last_frame: 0.0,
             search_rect: None,
@@ -810,6 +814,7 @@ impl App {
             np_open: false,
             np_tab: if get("np_art").is_some_and(|v| v == "1") { NpTab::Art } else { NpTab::Lyrics },
             queue_open: false,
+            home_lyrics_open: false,
             fullscreen: false,
             fullscreen_show_info: get("fullscreen_show_info").is_some_and(|v| v == "1"),
             window_fullscreen: false,
@@ -1298,7 +1303,7 @@ impl eframe::App for App {
             if playing || self.buffering {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
-        } else if self.np_open && playing && !self.mini.busy() {
+        } else if (self.np_open || (self.page == Page::Home && self.home_lyrics_open)) && playing && !self.mini.busy() {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if playing && self.mini.showing() && self.mini.lyrics {
             // The band's line lights word by word; four frames a second reads as a lag.
@@ -1409,6 +1414,21 @@ impl eframe::App for App {
                     .frame(egui::Frame::new().fill(theme::panel(0.42)).inner_margin(egui::Margin::symmetric(14, 16)))
                     .show_separator_line(false)
                     .show(ui, |ui| shell::queue_drawer(self, ui));
+            }
+            let lyr = theme::anim_bool(
+                &ctx,
+                "home-lyrics-drawer",
+                self.home_lyrics_open && self.page == Page::Home && !self.np_open && self.current().is_some(),
+                0.25,
+            );
+            if lyr > 0.01 {
+                let prev = theme::set_mode(&ctx, false);
+                egui::Panel::right("home-lyrics").resizable(false)
+                    .exact_size(380.0 * lyr)
+                    .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(16, 14, 22, 224)).inner_margin(egui::Margin::symmetric(18, 16)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| shell::home_lyrics_drawer(self, ui, now));
+                theme::set_mode(&ctx, prev);
             }
             let main_right = ui.available_rect_before_wrap().right();
             egui::CentralPanel::default()

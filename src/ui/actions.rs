@@ -95,6 +95,7 @@ impl App {
                     self.np_tab = NpTab::UpNext;
                 } else {
                     self.queue_open = true;
+                    self.home_lyrics_open = false;
                 }
             }
             Action::Seek(secs) => {
@@ -292,7 +293,12 @@ impl App {
                 // The search box keeps its own focus, and asks for it through keys::hit.
                 keys::Cmd::Search => {}
                 keys::Cmd::Lyrics if !strip && self.current().is_some() => {
-                    if nowplaying::lyrics_shown(self, ctx) {
+                    if self.page == Page::Home && !self.np_open {
+                        self.home_lyrics_open = !self.home_lyrics_open;
+                        if self.home_lyrics_open {
+                            self.queue_open = false;
+                        }
+                    } else if nowplaying::lyrics_shown(self, ctx) {
                         self.np_tab = NpTab::Art;
                     } else {
                         nowplaying::ask_lyrics(self, ctx);

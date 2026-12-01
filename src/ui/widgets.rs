@@ -473,7 +473,7 @@ fn cover_xfade(ui: &Ui, site: egui::Id, rect: Rect, radius: f32, url: &str, uv: 
     dissolve(ui, site, url, uv, ready, &mut |u, uv, a| paint_remote(ui, u, rect, radius, uv, tint.gamma_multiply(a)));
 }
 
-/// Album/playlist/artist/song card with hover zoom, scrim and a play button.
+/// Album/playlist/artist/song card with hover zoom, scrim, bottom-left play and bottom-right ⋯.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Action>, sprite: Option<&MotionSprite>) {
     let height = width + 58.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
@@ -481,9 +481,11 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
         return;
     }
     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    // contains_pointer, not hovered: the play button on top takes the hover, and the
-    // card must stay "hovered" while the pointer is on it or the button would vanish.
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.22);
+    let menu_open_key = resp.id.with("menu-open");
+    let menu_open = ui.ctx().data(|d| d.get_temp::<bool>(menu_open_key).unwrap_or(false));
+    // contains_pointer, not hovered: the play / ⋯ buttons on top take the hover, and the
+    // card must stay "hovered" while the pointer or menu is on them.
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, 0.22);
     let img = Rect::from_min_size(rect.min, Vec2::splat(width));
     let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
     paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
@@ -494,34 +496,130 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
     if h > 0.0 && !c.round {
         ui.painter().rect_filled(img, radius, theme::shade(0.28 * h));
     }
-    // Play button rises into the corner on hover; on the playing item it stays up
-    // and shows pause.
+    // Play button rises into the bottom-left corner on hover (stays up when playing);
+    // ⋯ button rises into the bottom-right corner on hover.
     let active = active_state(ui, &c.target);
-    let h = if active.is_some() { 1.0 } else { h };
+    let ph_vis = if active.is_some() { 1.0 } else { h };
     let mut play_hit = false;
-    if h > 0.01 {
-        let center = img.right_bottom() + vec2(-30.0, -30.0 + 8.0 * (1.0 - h));
-        let prect = Rect::from_center_size(center, Vec2::splat(44.0));
+    if ph_vis > 0.01 {
+        let center = img.left_bottom() + vec2(26.0, -26.0 + 6.0 * (1.0 - ph_vis));
+        let prect = Rect::from_center_size(center, Vec2::splat(36.0));
         let p = ui.interact(prect, resp.id.with("play"), Sense::click());
         let playing = active == Some(true);
         let p = named(p, &format!("{} {}", if playing { "Pause" } else { "Play" }, c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let ph = theme::anim_bool(ui.ctx(), p.id.with("h"), p.hovered(), 0.12);
-        ui.painter().circle_filled(center, 22.0 + 2.0 * ph, theme::shade(0.62 * h));
-        play_pause_glyph(ui, center, 10.0, theme::with_alpha(Color32::WHITE, h), playing);
+        ui.painter().circle_filled(center, 18.0 + 1.5 * ph, theme::shade(0.58 * ph_vis));
+        play_pause_glyph(ui, center, 8.5, theme::with_alpha(Color32::WHITE, ph_vis), playing);
         play_hit = p.clicked();
     }
+    let more_center = img.right_bottom() + vec2(-26.0, -26.0 + 6.0 * (1.0 - h));
+    let more_rect = Rect::from_center_size(more_center, Vec2::splat(36.0));
+    let more = ui.interact(more_rect, resp.id.with("more"), if h > 0.01 { Sense::click() } else { Sense::hover() });
+    let more = named(more, "Options").on_hover_cursor(egui::CursorIcon::PointingHand);
+    if h > 0.01 {
+        let mh = theme::anim_bool(ui.ctx(), more.id.with("h"), more.hovered() || menu_open, 0.12);
+        ui.painter().circle_filled(more_center, 18.0 + 1.5 * mh, theme::shade(0.58 * h));
+        for dx in [-5.0, 0.0, 5.0] {
+            ui.painter().circle_filled(more_center + vec2(dx, 0.0), 1.6, theme::with_alpha(Color32::WHITE, h));
+        }
+    }
+    let popup_frame = theme::popup_frame(ui.style());
+    let is_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    ui.ctx().data_mut(|d| d.insert_temp(menu_open_key, is_open));
+    egui::Popup::menu(&more).frame(popup_frame).show(|ui| card_menu_contents(ui, c, liked, acts));
+    // Right-click anywhere on the tile opens the same menu.
+    egui::Popup::context_menu(&resp).frame(popup_frame).show(|ui| card_menu_contents(ui, c, liked, acts));
+
     let tcolor = theme::text();
     let title = galley_wrapped(ui, &c.title, theme::semibold(14.5), tcolor, width, 2);
     let title_h = title.size().y;
     ui.painter().galley(pos2(rect.left(), img.bottom() + 10.0), title, tcolor);
     let sub_y = img.bottom() + 14.0 + title_h;
-    linked_text(ui, pos2(rect.left(), sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::text_dim(), width - 36.0, acts);
-    // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
-    let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + 8.0), Vec2::splat(30.0));
-    let more = more_button(ui, more_rect, resp.id.with("more"), "Options");
-    egui::Popup::menu(&more).show(|ui| card_menu_contents(ui, c, liked, acts));
-    // Right-click anywhere on the tile opens the same menu.
-    egui::Popup::context_menu(&resp).show(|ui| card_menu_contents(ui, c, liked, acts));
+    linked_text(ui, pos2(rect.left(), sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::text_dim(), width, acts);
+
+    if play_hit {
+        match &c.target {
+            _ if active.is_some() => acts.push(Action::TogglePlay),
+            Target::Song(t) => acts.push(Action::Radio(t.clone())),
+            t => acts.push(Action::PlayCollection(t.clone(), false)),
+        }
+    } else if resp.clicked() && !more.clicked() {
+        acts.push(Action::Open(c.target.clone()));
+    }
+}
+
+/// Wide featured overlay card for top Home picks: artwork fills the tile with a bottom
+/// scrim and title/subtitle overlaid inside, plus hover Play and ⋯ controls.
+pub fn featured_card(ui: &mut Ui, c: &Card, width: f32, height: f32, liked: bool, acts: &mut Vec<Action>) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let menu_open_key = resp.id.with("menu-open");
+    let menu_open = ui.ctx().data(|d| d.get_temp::<bool>(menu_open_key).unwrap_or(false));
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, 0.22);
+    let radius = theme::card_radius().max(10.0);
+
+    ui.painter().rect_filled(rect, radius, theme::glass(0.07));
+    let px = fetch_px((rect.width().max(rect.height()) * ui.ctx().pixels_per_point()) as u32);
+    if let Some(t) = pick_thumb(&c.thumbs, px.min(544)) {
+        let mut uv = t.square_uv();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let size = if aspect >= 1.0 { vec2(uv.width(), uv.height() / aspect) } else { vec2(uv.width() * aspect, uv.height()) };
+        let zoom = 1.0 + 0.05 * h * theme::hover_k();
+        uv = Rect::from_center_size(uv.center(), size / zoom);
+        let url = steady_url(ui.ctx(), &t.url, px);
+        paint_remote(ui, &url, rect, radius, uv, Color32::WHITE);
+    } else {
+        icon_at(ui, rect.center(), icon::MUSIC, 32.0, theme::text_faint());
+    }
+    // Bottom dark gradient for legible overlay text.
+    let grad_r = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.35), rect.max);
+    super::shell::vgradient(ui.painter(), grad_r, Color32::TRANSPARENT, Color32::from_black_alpha(210));
+    if h > 0.0 {
+        ui.painter().rect_filled(rect, radius, theme::shade(0.18 * h));
+    }
+
+    let pad_x = 14.0;
+    let text_w = (rect.width() - 2.0 * pad_x).max(40.0);
+    let title_g = galley_wrapped(ui, &c.title, theme::bold(15.5), Color32::WHITE, text_w, 2);
+    let title_y = rect.bottom() - 12.0 - title_g.size().y;
+    ui.painter().galley(pos2(rect.left() + pad_x, title_y), title_g, Color32::WHITE);
+    if !c.subtitle.is_empty() {
+        text_at(ui, pos2(rect.left() + pad_x, title_y - 19.0), &c.subtitle, theme::regular(12.5), Color32::from_white_alpha(205), text_w);
+    }
+
+    let active = active_state(ui, &c.target);
+    let ph_vis = if active.is_some() { 1.0 } else { h };
+    let mut play_hit = false;
+    if ph_vis > 0.01 {
+        let center = rect.right_top() + vec2(-64.0, 24.0);
+        let prect = Rect::from_center_size(center, Vec2::splat(32.0));
+        let p = ui.interact(prect, resp.id.with("play"), Sense::click());
+        let playing = active == Some(true);
+        let p = named(p, &format!("{} {}", if playing { "Pause" } else { "Play" }, c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let ph = theme::anim_bool(ui.ctx(), p.id.with("h"), p.hovered(), 0.12);
+        ui.painter().circle_filled(center, 16.0 + 1.5 * ph, theme::shade(0.62 * ph_vis));
+        play_pause_glyph(ui, center, 7.5, theme::with_alpha(Color32::WHITE, ph_vis), playing);
+        play_hit = p.clicked();
+    }
+    let more_center = rect.right_top() + vec2(-24.0, 24.0);
+    let more_rect = Rect::from_center_size(more_center, Vec2::splat(32.0));
+    let more = ui.interact(more_rect, resp.id.with("more"), if h > 0.01 { Sense::click() } else { Sense::hover() });
+    let more = named(more, "Options").on_hover_cursor(egui::CursorIcon::PointingHand);
+    if h > 0.01 {
+        let mh = theme::anim_bool(ui.ctx(), more.id.with("h"), more.hovered() || menu_open, 0.12);
+        ui.painter().circle_filled(more_center, 16.0 + 1.5 * mh, theme::shade(0.62 * h));
+        for dx in [-4.5, 0.0, 4.5] {
+            ui.painter().circle_filled(more_center + vec2(dx, 0.0), 1.5, theme::with_alpha(Color32::WHITE, h));
+        }
+    }
+    let popup_frame = theme::popup_frame(ui.style());
+    let is_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+    ui.ctx().data_mut(|d| d.insert_temp(menu_open_key, is_open));
+    egui::Popup::menu(&more).frame(popup_frame).show(|ui| card_menu_contents(ui, c, liked, acts));
+    egui::Popup::context_menu(&resp).frame(popup_frame).show(|ui| card_menu_contents(ui, c, liked, acts));
 
     if play_hit {
         match &c.target {
@@ -937,9 +1035,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             acts.push(Action::QueueRemove(i));
         }
     }
-    egui::Popup::menu(&more).show(|ui| song_menu(ui, t, o.liked, o.remove, o.queue_move, acts));
+    let popup_frame = theme::popup_frame(ui.style());
+    egui::Popup::menu(&more).frame(popup_frame).show(|ui| song_menu(ui, t, o.liked, o.remove, o.queue_move, acts));
     // Right-click anywhere on the row opens the same menu.
-    egui::Popup::context_menu(&resp).show(|ui| song_menu(ui, t, o.liked, o.remove, o.queue_move, acts));
+    egui::Popup::context_menu(&resp).frame(popup_frame).show(|ui| song_menu(ui, t, o.liked, o.remove, o.queue_move, acts));
     resp
 }
 
@@ -970,7 +1069,12 @@ pub fn shelf_header(ui: &mut Ui, title: &str, strap: Option<&str>, strap_thumb: 
             if let Some(s) = strap {
                 ui.label(egui::RichText::new(s.to_uppercase()).font(theme::semibold(11.5)).color(theme::text_dim()));
             }
-            ui.label(egui::RichText::new(title).font(theme::bold(21.0)).color(theme::text()));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let r = ui.label(egui::RichText::new(title).font(theme::bold(21.0)).color(theme::text()));
+                let (cr, _) = ui.allocate_exact_size(vec2(14.0, r.rect.height()), Sense::hover());
+                icon_at(ui, cr.center() + vec2(0.0, 1.0), icon::CHEVRON_RIGHT, 15.0, theme::text_dim());
+            });
         });
         if arrows {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

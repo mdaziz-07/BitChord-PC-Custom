@@ -56,6 +56,8 @@ pub enum Req {
     Lyrics(Track),
     /// SponsorBlock's parts of a video to skip.
     Segments { video_id: String },
+    /// YouTube's most-replayed ("best part") window for the active track.
+    BestPart { video_id: String, fallback_id: Option<String> },
     /// Romanization and translation for the lyric lines of one source.
     LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String },
     /// Process cover art for the background; `key` is echoed back.
@@ -124,6 +126,7 @@ impl Req {
             Req::Download { .. } => "Download",
             Req::Lyrics(_) => "Lyrics",
             Req::Segments { .. } => "SponsorBlock",
+            Req::BestPart { .. } => "Best part",
             Req::LyricsExtras { .. } => "Translation",
             Req::Art { .. } => "Art",
             Req::AppleArtist { .. } => "Apple artist",
@@ -151,7 +154,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::CheckHiResSource { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::BestPart { .. } | Req::LyricsExtras { .. })
     }
 }
 
@@ -290,6 +293,7 @@ pub enum Resp {
     /// Every source's lyrics for a song (empty when nobody has them).
     Lyrics { video_id: String, lyrics: LyricsSet },
     Segments { video_id: String, segments: Vec<crate::sponsorblock::Segment> },
+    BestPart { video_id: String, best: Option<crate::innertube::BestPart> },
     /// Romanization/translation for one source's lines, arriving after them.
     LyricsExtras { video_id: String, source: String, target: String, extras: crate::translate::Extras },
     Art { key: String, art: Art },
@@ -755,6 +759,16 @@ impl Backend {
                 Req::Segments { video_id } => {
                     let segments = crate::sponsorblock::segments(&self.http(), &video_id).await?;
                     Resp::Segments { video_id, segments }
+                }
+                Req::BestPart { video_id, fallback_id } => {
+                    let http = self.http();
+                    let mut best = innertube::best_part(&http, &video_id).await.ok().flatten();
+                    if best.is_none()
+                        && let Some(fb) = fallback_id.as_deref().filter(|id| *id != video_id)
+                    {
+                        best = innertube::best_part(&http, fb).await.ok().flatten();
+                    }
+                    Resp::BestPart { video_id, best }
                 }
                 Req::LyricsExtras { video_id, source, lines, lang, target } => {
                     let key = format!("{video_id}_{source}");

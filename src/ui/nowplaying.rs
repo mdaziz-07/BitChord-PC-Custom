@@ -462,6 +462,43 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if hold.is_none() {
         nerd_stats(app, ui, art, round);
     }
+    // "Best part" button on the cover: jumps directly to YouTube's most-replayed peak
+    // and hides automatically once playback passes the most-played window.
+    let cur_pos = app.seek_drag.unwrap_or_else(|| app.audio.status.position_smooth().as_secs_f32()) as f64;
+    let best = app.best_part.as_ref().filter(|(id, _)| app.playing_id() == Some(id.as_str()) || app.current_id() == Some(id.as_str())).and_then(|(_, b)| *b);
+    let show_best = hold.is_none() && best.is_some_and(|b| cur_pos < b.end);
+    let best_vis = theme::anim_bool(ui.ctx(), "np-best-part-vis", show_best, 0.20);
+    if best_vis > 0.001 && best_vis < 0.999 {
+        ui.ctx().request_repaint();
+    }
+    if best_vis > 0.01
+        && let Some(b) = best
+    {
+        let font = theme::semibold(12.0);
+        let g = widgets::galley(ui, "Best part", font, Color32::WHITE, 120.0);
+        let bw = g.size().x + 32.0;
+        let bh_rect = 26.0;
+        let btn_rect = if round {
+            Rect::from_center_size(pos2(art.center().x, art.top() + 24.0), vec2(bw, bh_rect))
+        } else {
+            Rect::from_min_size(pos2(art.right() - 12.0 - bw, art.top() + 12.0), vec2(bw, bh_rect))
+        };
+        let bresp = ui.interact(btn_rect, ui.scope_id().with("np-best-part"), if show_best { Sense::click() } else { Sense::hover() });
+        let tip = format!("Play best part ({})", super::fmt_time(b.start as u32));
+        let bresp = named(bresp, "Best part").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let bh = theme::anim_bool(ui.ctx(), bresp.id.with("h"), bresp.hovered() && show_best, 0.14);
+        ui.painter().rect_filled(btn_rect, 8.0, Color32::from_black_alpha(((128.0 + 36.0 * bh) * best_vis) as u8));
+        ui.painter().rect_stroke(btn_rect, 8.0, egui::Stroke::new(1.0, Color32::from_white_alpha(((48.0 + 42.0 * bh) * best_vis) as u8)), egui::StrokeKind::Inside);
+        let ink = theme::with_alpha(Color32::WHITE, (0.90 + 0.10 * bh) * best_vis);
+        super::widgets::icon_at(ui, pos2(btn_rect.left() + 13.0, btn_rect.center().y), icon::SPARKLES, 12.0, ink);
+        ui.painter().galley_with_override_text_color(pos2(btn_rect.left() + 23.0, btn_rect.center().y - g.size().y / 2.0), g, ink);
+        if show_best && bresp.clicked() {
+            app.actions.push(Action::Seek(b.start as f32));
+            if !app.playing() {
+                app.toggle();
+            }
+        }
+    }
     // Title and artists: 17 semibold over 15 secondary, left-aligned to the art.
     let w = side;
     let x0 = art.left();
@@ -929,7 +966,7 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
     if rect.top() > 100.0 {
         menu_resp.rect = menu_resp.rect.translate(vec2(0.0, -70.0));
     }
-    egui::Popup::menu(&menu_resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    egui::Popup::menu(&menu_resp).frame(theme::popup_frame(ui.style())).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(300.0);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         ui.add_space(4.0);
@@ -1164,7 +1201,7 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
         }
         ui.painter().galley(pos2(x, at.y + (h - g.size().y) / 2.0), g, ink);
     }
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
+    egui::Popup::menu(&resp).frame(theme::popup_frame(ui.style())).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
     w
 }
 
@@ -1199,7 +1236,7 @@ pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small
     let accent = app.accent_color();
     let tint = theme::with_alpha(accent, 0.85 + 0.15 * hover);
     paint_quality_icon(ui, center, gh, info.atmos, tint, true);
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
+    egui::Popup::menu(&resp).frame(theme::popup_frame(ui.style())).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
 }
 
 /// What the stream is: its source, format and the numbers under those.

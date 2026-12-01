@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
-use super::widgets::{self, RowOpts, card, chip, h_scroll, named, paint_cover, pill, shelf_header, track_row};
+use super::widgets::{self, RowOpts, card, chip, featured_card, h_scroll, named, paint_cover, pill, shelf_header, track_row};
 use super::{Action, App, LibTab, Page, Selection};
 use crate::backend::compact;
 use crate::model::{Card, ShelfKind, Target, Track};
@@ -404,14 +404,19 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 let (strap, thumb) = if s.title == "Listen again" { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
                 let (l, r) = shelf_header(ui, &s.title, strap, thumb, true);
                 let nudge = r as i32 - l as i32;
-                let tile = feed_tile(ui, true);
+                let featured = i == 0 && cards.iter().any(|c| matches!(c.target, Target::Song(_)));
+                let tile = feed_tile(ui, !featured);
                 let acts = &mut app.actions;
                 let liked = &app.liked;
                 h_scroll(ui, &id, nudge, cards.len(), tile, 20.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     for c in cards {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-                        card(ui, c, tile, is_liked, acts, None);
+                        if featured {
+                            featured_card(ui, c, tile, (tile * 0.66).round(), is_liked, acts);
+                        } else {
+                            card(ui, c, tile, is_liked, acts, None);
+                        }
                     }
                 });
             }
@@ -753,7 +758,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     toggle_search = true;
                 }
                 let more = circle_action(ui, CircleGlyph::More, "More", false);
-                egui::Popup::menu(&more).show(|ui| {
+                egui::Popup::menu(&more).frame(theme::popup_frame(ui.style())).show(|ui| {
                     ui.set_width(226.0);
                     ui.add_space(3.0);
                     if let Some(first) = tracks.first()

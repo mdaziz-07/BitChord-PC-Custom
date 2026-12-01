@@ -62,6 +62,21 @@ pub fn menu_fill() -> Color32 {
     if light() { Color32::WHITE } else { Color32::from_rgb(38, 34, 42) }
 }
 
+/// Lighter, semi-translucent popup surface with a thin subtle border.
+pub fn popup_frame(style: &egui::Style) -> egui::Frame {
+    let fill = if light() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 236)
+    } else {
+        Color32::from_rgba_unmultiplied(44, 40, 52, 198)
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(0.75, glass(0.07)))
+        .corner_radius(style.visuals.menu_corner_radius)
+        .inner_margin(egui::Margin::same(5))
+        .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: shade(if light() { 0.12 } else { 0.24 }) })
+}
+
 /// Dialogs and cards that float over the page.
 pub fn surface_fill() -> Color32 {
     if light() { Color32::from_rgb(252, 251, 253) } else { Color32::from_rgb(28, 24, 32) }
@@ -893,8 +908,8 @@ fn visuals() -> egui::Visuals {
     let pr = egui::CornerRadius::same(p.app.panel_radius.clamp(0.0, 32.0) as u8);
     v.window_corner_radius = pr;
     v.menu_corner_radius = pr;
-    v.window_stroke = egui::Stroke::new(1.0, glass(0.08));
-    v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: shade(if light() { 0.16 } else { 0.5 }) };
+    v.window_stroke = egui::Stroke::new(0.75, glass(0.06));
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: shade(if light() { 0.12 } else { 0.26 }) };
     let r = egui::CornerRadius::same(p.chrome.radius.clamp(2.0, 28.0) as u8);
     for (w, fill) in [
         (&mut v.widgets.inactive, glass(0.08)),

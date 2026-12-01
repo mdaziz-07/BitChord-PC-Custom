@@ -189,7 +189,9 @@ impl App {
         self.resume_at = Some(Duration::from_millis(s.position_ms));
         self.listened_at = s.listened_at;
         self.request_art();
-        self.backend.request(Req::Lyrics(shown));
+        self.backend.request(Req::Lyrics(shown.clone()));
+        self.best_part = None;
+        self.backend.request(Req::BestPart { video_id: shown.id, fallback_id: self.current_id().map(str::to_owned) });
     }
 
     /// Ask for the queue YouTube Music keeps across devices when the app starts and
@@ -231,6 +233,8 @@ impl App {
         self.resume_counts = true;
         self.request_art();
         self.backend.request(Req::Lyrics(track.clone()));
+        self.best_part = None;
+        self.backend.request(Req::BestPart { video_id: track.id.clone(), fallback_id: None });
         self.toast(format!("Picked up \"{}\" from your other device. Press play to carry on.", track.title));
     }
 
@@ -340,9 +344,13 @@ impl App {
         self.lyrics_extras = None;
         self.extras_asked = None;
         self.lyric_view.reset();
+        let fallback_id = self.current_id().filter(|id| *id != playing.id).map(str::to_owned);
+        let video_id = playing.id.clone();
         self.backend.request(Req::Lyrics(playing));
         self.segments = None;
         self.request_segments();
+        self.best_part = None;
+        self.backend.request(Req::BestPart { video_id, fallback_id });
     }
 
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
