@@ -370,6 +370,75 @@ impl App {
         self.audio.set_crossfade(if self.crossfade || self.automix { self.crossfade_secs } else { 0 });
     }
 
+    pub(crate) fn apply_eq(&self) {
+        self.audio.set_eq(self.eq_enabled, self.eq_gains);
+    }
+
+    pub(crate) fn set_eq_preset(&mut self, name: &str, gains: [f32; crate::audio::EQ_BANDS]) {
+        self.eq_preset = name.to_owned();
+        self.eq_gains = gains;
+        self.apply_eq();
+    }
+
+    pub(crate) fn set_playback_speed(&mut self, speed: f32) {
+        self.playback_speed = speed.clamp(0.75, 1.5);
+        self.audio.set_speed(self.playback_speed);
+    }
+
+    pub(crate) fn set_sleep_minutes(&mut self, mins: u32, now: f64) {
+        self.audio.send(AudioCmd::Volume(self.audio.volume()));
+        self.sleep_timer = super::SleepTimer::Countdown { end_at: now + mins as f64 * 60.0 };
+        self.toast(format!("Sleep timer set for {mins} min"));
+    }
+
+    pub(crate) fn set_sleep_end_of_song(&mut self) {
+        self.audio.send(AudioCmd::Volume(self.audio.volume()));
+        self.sleep_timer = super::SleepTimer::EndOfSong;
+        self.toast("Playback will pause after this song");
+    }
+
+    pub(crate) fn cancel_sleep_timer(&mut self) {
+        self.sleep_timer = super::SleepTimer::Off;
+        self.audio.send(AudioCmd::Volume(self.audio.volume()));
+        self.toast("Sleep timer cancelled");
+    }
+
+    pub(crate) fn sleep_timer_label(&self, now: f64) -> Option<String> {
+        match self.sleep_timer {
+            super::SleepTimer::Off => None,
+            super::SleepTimer::EndOfSong => Some("End of song".to_owned()),
+            super::SleepTimer::Countdown { end_at } => {
+                let rem = (end_at - now).max(0.0).ceil() as u64;
+                let m = rem / 60;
+                let s = rem % 60;
+                Some(if m >= 60 { format!("{}h {}m", m / 60, m % 60) } else { format!("{m}:{s:02}") })
+            }
+        }
+    }
+
+    pub(super) fn tick_sleep_timer(&mut self, ctx: &egui::Context, now: f64) {
+        let super::SleepTimer::Countdown { end_at } = self.sleep_timer else {
+            return;
+        };
+        let rem = end_at - now;
+        if rem <= 0.0 {
+            self.sleep_timer = super::SleepTimer::Off;
+            if self.playing() {
+                self.audio.send(AudioCmd::Pause);
+            }
+            self.audio.send(AudioCmd::Volume(self.audio.volume()));
+            self.toast("Sleep timer finished");
+            return;
+        }
+        if rem <= 10.0 && self.playing() {
+            let k = (rem / 10.0).clamp(0.0, 1.0) as f32;
+            self.audio.send(AudioCmd::Volume(self.audio.volume() * k));
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((rem - 10.0).clamp(0.25, 1.0)));
+        }
+    }
+
     /// Ask SponsorBlock about the playing song, when that's switched on.
     pub(super) fn request_segments(&mut self) {
         if !self.sponsorblock || self.segments.is_some() {

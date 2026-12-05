@@ -90,6 +90,11 @@ impl App {
                 self.queue.shift(i, dir);
                 self.prefetch_next();
             }
+            Action::QueueMoveTo(from, to) => {
+                if self.queue.move_to(from, to) {
+                    self.prefetch_next();
+                }
+            }
             Action::ViewQueue => {
                 if self.np_open {
                     self.np_tab = NpTab::UpNext;

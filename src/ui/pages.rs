@@ -384,12 +384,30 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
 // ------------------------------------------------------------------ home
 
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
+    let mut refresh_params: Option<Option<String>> = None;
     page_title(ui, "Home");
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
         placeholder(app, ui, now, 3, CARD);
         return;
     }
+    ui.add_space(6.0);
+    egui::ScrollArea::horizontal().id_salt("home-chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let refresh_label = if app.home_loading { "Refreshing…" } else { "Refresh" };
+            if chip(ui, refresh_label, false).clicked() && !app.home_loading {
+                refresh_params = Some(None);
+            }
+            if let Some(h) = &app.home {
+                for c in &h.chips {
+                    if chip(ui, &c.title, c.selected).clicked() {
+                        app.actions.push(Action::HomeChip(c.params.clone()));
+                    }
+                }
+            }
+        });
+    });
     let rows = Rows::new(app, now);
     let Some(h) = &app.home else { return };
     if h.shelves.is_empty() {
@@ -401,11 +419,13 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         let id = format!("home-{i}-{}", s.title);
         match &s.kind {
             ShelfKind::Cards(cards) => {
-                let (strap, thumb) = if s.title == "Listen again" { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
+                let is_listen_again = s.title.eq_ignore_ascii_case("Listen again");
+                let (strap, thumb) = if is_listen_again { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
                 let (l, r) = shelf_header(ui, &s.title, strap, thumb, true);
                 let nudge = r as i32 - l as i32;
-                let featured = i == 0 && cards.iter().any(|c| matches!(c.target, Target::Song(_)));
-                let tile = feed_tile(ui, !featured);
+                let featured = is_listen_again || (i == 0 && cards.iter().any(|c| matches!(c.target, Target::Song(_))));
+                let tile = if featured { feed_tile(ui, false).max(320.0) } else { feed_tile(ui, true) };
+                let feat_h = (tile * 0.85).round();
                 let acts = &mut app.actions;
                 let liked = &app.liked;
                 h_scroll(ui, &id, nudge, cards.len(), tile, 20.0, |ui| {
@@ -413,7 +433,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     for c in cards {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
                         if featured {
-                            featured_card(ui, c, tile, (tile * 0.66).round(), is_liked, acts);
+                            featured_card(ui, c, tile, feat_h, is_liked, acts);
                         } else {
                             card(ui, c, tile, is_liked, acts, None);
                         }
@@ -427,6 +447,9 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
         }
+    }
+    if let Some(params) = refresh_params {
+        app.actions.push(Action::HomeChip(params));
     }
     let loading_more = h.loading_more.is_some();
     if let Some(seed) = more_picks
@@ -1297,6 +1320,44 @@ fn settings(app: &mut App, ui: &mut Ui) {
     put_search(ui, &SettingsSearch::default());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsCat {
+    All,
+    Account,
+    Playback,
+    Appearance,
+    Lyrics,
+    Integrations,
+    System,
+    Shortcuts,
+}
+
+impl SettingsCat {
+    const ALL: [Self; 8] = [
+        Self::All,
+        Self::Account,
+        Self::Playback,
+        Self::Appearance,
+        Self::Lyrics,
+        Self::Integrations,
+        Self::System,
+        Self::Shortcuts,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Account => "Account",
+            Self::Playback => "Playback",
+            Self::Appearance => "Appearance",
+            Self::Lyrics => "Lyrics",
+            Self::Integrations => "Integrations",
+            Self::System => "System",
+            Self::Shortcuts => "Shortcuts",
+        }
+    }
+}
+
 fn settings_body(app: &mut App, ui: &mut Ui) {
     // A section opened from Account takes the column to itself, the way the site's
     // settings drill in.
@@ -1309,18 +1370,48 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     }
     page_title(ui, "Settings");
     settings_search_bar(ui, &mut app.settings_search);
-    settings_account(app, ui);
-    settings_playback(app, ui);
-    settings_downloads(ui);
-    settings_lyrics(app, ui);
-    settings_artists(app, ui);
-    settings_appearance(app, ui);
-    settings_window(app, ui);
-    settings_connections(app, ui);
-    section_label(ui, "Network", None);
-    settings_card(ui, |ui| network(app, ui));
-    super::transfer::settings_section(app, ui);
-    settings_shortcuts(app, ui);
+    let searching = !app.settings_search.trim().is_empty();
+    let cat_id = egui::Id::new("settings-category-tab");
+    let mut cat = ui.ctx().data(|d| d.get_temp::<SettingsCat>(cat_id)).unwrap_or(SettingsCat::All);
+    if !searching {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for c in SettingsCat::ALL {
+                if chip(ui, c.label(), cat == c).clicked() {
+                    cat = c;
+                    ui.ctx().data_mut(|d| d.insert_temp(cat_id, cat));
+                }
+            }
+        });
+    }
+    let show = |target: SettingsCat| searching || cat == SettingsCat::All || cat == target;
+    if show(SettingsCat::Account) {
+        settings_account(app, ui);
+    }
+    if show(SettingsCat::Playback) {
+        settings_playback(app, ui);
+    }
+    if show(SettingsCat::Appearance) {
+        settings_appearance(app, ui);
+        settings_artists(app, ui);
+    }
+    if show(SettingsCat::Lyrics) {
+        settings_lyrics(app, ui);
+    }
+    if show(SettingsCat::Integrations) {
+        settings_connections(app, ui);
+        super::transfer::settings_section(app, ui);
+    }
+    if show(SettingsCat::System) {
+        settings_downloads(ui);
+        settings_window(app, ui);
+        section_label(ui, "Network", None);
+        settings_card(ui, |ui| network(app, ui));
+    }
+    if show(SettingsCat::Shortcuts) {
+        settings_shortcuts(app, ui);
+    }
 }
 
 /// The box above Settings: what's typed in it leaves only the sections and rows that say
@@ -1453,11 +1544,84 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut app.autoplay, "Autoplay");
         });
         divider(ui);
-        setting_row(ui, "Volume normalization", Some("Turn loud songs down to the same level, like YouTube Music does."), |ui| {
-            if toggle(ui, &mut app.normalize, "Volume normalization").changed() {
+        setting_row(ui, "Loudness normalization", Some("Match track loudness so loud songs are turned down to YouTube Music's level."), |ui| {
+            if toggle(ui, &mut app.normalize, "Loudness normalization").changed() {
                 app.audio.set_normalize(app.normalize);
             }
         });
+        divider(ui);
+        setting_row(ui, "Playback speed", Some("Adjust tempo from 0.75× to 1.50× without stopping playback."), |ui| {
+            let mut sp = app.playback_speed;
+            if f32_slider(ui, &mut sp, 0.75..=1.50, 0.05, |v| format!("{v:.2}×"), "0.75×", "1.5×", "Playback speed").changed() {
+                app.set_playback_speed(sp);
+            }
+            if (app.playback_speed - 1.0).abs() >= 0.02 {
+                ui.add_space(6.0);
+                if pill(ui, "1.0×", None, false).clicked() {
+                    app.set_playback_speed(1.0);
+                }
+            }
+        });
+        divider(ui);
+        let now = ui.input(|i| i.time);
+        let timer_desc = match app.sleep_timer_label(now) {
+            Some(rem) => format!("Active sleep timer ({rem}) fades out over the final 10 seconds before pausing."),
+            None => "Automatically fade out and pause playback after a duration or the current song.".to_owned(),
+        };
+        setting_row(ui, "Sleep timer", Some(&timer_desc), |ui| {
+            let mut pick_mins = None;
+            let mut pick_end = false;
+            let mut cancel = false;
+            if app.sleep_timer_label(now).is_some() && chip(ui, "Off", false).clicked() {
+                cancel = true;
+            }
+            if chip(ui, "End of song", app.sleep_timer == super::SleepTimer::EndOfSong).clicked() {
+                pick_end = true;
+            }
+            for mins in [60u32, 45, 30, 15] {
+                if chip(ui, &format!("{mins}m"), false).clicked() {
+                    pick_mins = Some(mins);
+                }
+            }
+            if cancel {
+                app.cancel_sleep_timer();
+            } else if pick_end {
+                app.set_sleep_end_of_song();
+            } else if let Some(m) = pick_mins {
+                app.set_sleep_minutes(m, now);
+            }
+        });
+        divider(ui);
+        setting_row(ui, "5-Band Equalizer", Some("Shape bass, mids and highs live with studio presets or custom band sliders."), |ui| {
+            if toggle(ui, &mut app.eq_enabled, "5-Band Equalizer").changed() {
+                app.apply_eq();
+            }
+        });
+        if app.eq_enabled {
+            if settings_group_shown(ui) {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    for &(name, gains) in &crate::audio::EQ_PRESETS {
+                        if chip(ui, name, app.eq_preset == name).clicked() {
+                            app.set_eq_preset(name, gains);
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            for (i, &label) in crate::audio::EQ_LABELS.iter().enumerate() {
+                divider(ui);
+                setting_row(ui, &format!("EQ · {label}"), Some("Adjust band gain (-12 dB to +12 dB)."), |ui| {
+                    let mut g = app.eq_gains[i];
+                    if f32_slider(ui, &mut g, -12.0..=12.0, 0.5, |v| format!("{v:+.1} dB").replace("+0.0", "0.0"), "-12", "+12", label).changed() {
+                        app.eq_gains[i] = g;
+                        app.eq_preset = "Custom".to_owned();
+                        app.apply_eq();
+                    }
+                });
+            }
+        }
         divider(ui);
         setting_row(ui, "Logarithmic volume", Some("Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels."), |ui| {
             if toggle(ui, &mut app.log_volume, "Logarithmic volume").changed() {
@@ -1770,6 +1934,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Animated background", Some("The album art slowly drifts behind everything."), |ui| {
             toggle(ui, &mut app.anim_bg, "Animated background");
+        });
+        divider(ui);
+        setting_row(ui, "Background blur", Some("Adjust backdrop blur intensity. Lower values reveal more of the cover artwork."), |ui| {
+            f32_slider(ui, &mut app.bg_blur, 0.0..=1.0, 0.02, |v| format!("{:.0}%", v * 100.0), "Sharp", "Soft", "Background blur");
         });
         divider(ui);
         setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {
@@ -2426,6 +2594,54 @@ fn seconds_slider(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     let t = (value - lo) as f32 / (hi - lo) as f32;
+    let knob = pos2(egui::lerp(track.left()..=track.right(), t), track.center().y);
+    ui.painter().rect_filled(track, 2.0, theme::glass(0.15));
+    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(knob.x, track.max.y)), 2.0, accent);
+    ui.painter().circle_filled(knob + vec2(0.0, 1.0), 7.0 + h, theme::shade(0.25));
+    ui.painter().circle_filled(knob, 7.0 + h, Color32::WHITE);
+    resp
+}
+
+fn f32_slider(
+    ui: &mut Ui,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    fmt: impl Fn(f32) -> String,
+    lo_label: &str,
+    hi_label: &str,
+    name: &str,
+) -> egui::Response {
+    let (lo, hi) = (*range.start(), *range.end());
+    let draw_label = |ui: &mut Ui, text: String, w: f32, font: egui::FontId, color: Color32| {
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        let g = widgets::galley(ui, &text, font, color, w);
+        ui.painter().galley(pos2(rect.right() - g.size().x, rect.center().y - g.size().y / 2.0), g, color);
+    };
+    draw_label(ui, fmt(*v), 54.0, theme::semibold(13.0), theme::text());
+    ui.add_space(4.0);
+    draw_label(ui, hi_label.to_owned(), 32.0, theme::regular(11.5), theme::text_dim());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(150.0, 26.0), Sense::click_and_drag());
+    draw_label(ui, lo_label.to_owned(), 32.0, theme::regular(11.5), theme::text_dim());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 16.0, 4.0));
+    let old = *v;
+    if let Some(p) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked())
+    {
+        let t = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let raw = lo + t * (hi - lo);
+        let snapped = if step > 0.0 { (raw / step).round() * step } else { raw };
+        *v = snapped.clamp(lo, hi);
+    }
+    if (*v - old).abs() > 1e-4 {
+        resp.mark_changed();
+    }
+    let value = (*v).clamp(lo, hi);
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value as f64, name));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let t = ((value - lo) / (hi - lo).max(1e-5)).clamp(0.0, 1.0);
     let knob = pos2(egui::lerp(track.left()..=track.right(), t), track.center().y);
     ui.painter().rect_filled(track, 2.0, theme::glass(0.15));
     ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(knob.x, track.max.y)), 2.0, accent);

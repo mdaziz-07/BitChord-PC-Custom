@@ -87,15 +87,18 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
         }
         let level = if app.reactive_bg && app.playing() { app.audio.status.level() * b.reactive } else { 0.0 };
         let still = mode == BgMode::CoverStatic;
+        let blur = app.bg_blur.clamp(0.0, 1.0);
+        let clarity = 0.25 + 0.75 * blur;
         bg.paint(
             &painter,
             screen,
             Params {
                 time: app.bg_time as f32,
                 blend,
-                intensity: if still { 0.0 } else { b.intensity * 0.9 },
+                intensity: if still { 0.0 } else { b.intensity * 0.9 * clarity },
                 saturation: b.saturation * 0.9,
-                dim,
+                dim: (dim + if light { 0.0 } else { (1.0 - blur) * 0.08 }).min(1.0),
+                blur,
                 scale: (b.scale - 0.08).max(1.0) + if still { 0.0 } else { level.min(0.5) * 0.08 },
             },
         );
@@ -994,6 +997,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
                     ui.separator();
                     widgets::song_actions(ui, t, liked, None, true, &mut app.actions);
                     ui.separator();
+                    super::nowplaying::playback_extras_menu(app, ui);
+                    ui.separator();
                     if widgets::menu_action(ui, Some(icon::RADIO), "Start radio") {
                         app.actions.push(Action::Radio(t.clone()));
                     }
@@ -1206,6 +1211,9 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
             }
         });
+        if ui.input(|i| i.pointer.any_released()) {
+            ui.ctx().data_mut(|d| d.remove_temp::<usize>(egui::Id::new("queue-drag-idx")));
+        }
     });
 }
 

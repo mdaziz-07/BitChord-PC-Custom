@@ -912,13 +912,34 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     if !ui.is_rect_visible(rect) {
         return base;
     }
-    // Picking: the cover (left 54 px) plays, the rest of the row picks.
-    let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
+    let drag_idx = o.queue_move.map(|(idx, _, _)| idx);
+    let drag_key = egui::Id::new("queue-drag-idx");
+    let dragging = drag_idx.and_then(|_| ui.ctx().data(|d| d.get_temp::<usize>(drag_key)));
+    let is_dragged = drag_idx.is_some_and(|idx| dragging == Some(idx));
+    if let Some(idx) = drag_idx {
+        let grip = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
+        let gresp = named(ui.interact(grip, base.id.with("grip"), Sense::click_and_drag()), "Drag to reorder queue")
+            .on_hover_cursor(if is_dragged { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        if gresp.drag_started() {
+            ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
+        }
+        if let Some(from) = dragging
+            && from != idx
+            && ui.input(|i| i.pointer.any_down())
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p))
+        {
+            acts.push(Action::QueueMoveTo(from, idx));
+            ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
+        }
+    }
+    // Picking: the cover (left 54 px) plays, the rest of the row picks; queue rows leave the left grip handle alone.
+    let grip_pad = if drag_idx.is_some() { 26.0 } else { 0.0 };
+    let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 + grip_pad } else { rect.left() + grip_pad };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
     let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &t.title).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), base.id.with("h"), base.contains_pointer(), 0.15);
-    if h > 0.0 || o.current {
-        let a = if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
+    if h > 0.0 || o.current || is_dragged {
+        let a = if is_dragged { 0.13 } else if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
         ui.painter().rect_filled(rect, 8.0, theme::glass(a));
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
@@ -934,6 +955,13 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     }
     let mut x = rect.left() + 10.0;
     let cy = rect.center().y;
+    if drag_idx.is_some() {
+        let gc = if is_dragged || h > 0.2 { theme::text() } else { theme::text_dim() };
+        for dy in [-4.0, 0.0, 4.0] {
+            ui.painter().line_segment([pos2(x - 1.0, cy + dy), pos2(x + 11.0, cy + dy)], egui::Stroke::new(1.6, gc));
+        }
+        x += 20.0;
+    }
     if let Some(on) = o.selected {
         checkbox(ui, pos2(x + 9.0, cy), on);
         x += 30.0;

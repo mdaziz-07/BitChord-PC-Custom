@@ -41,7 +41,21 @@ pub enum AudioCmd {
     /// Play through this device (cpal's id) whenever it's connected; None follows the
     /// system default.
     SetDevice(Option<String>),
+    /// Adjust playback speed multiplier (0.75..=1.5).
+    SetSpeed(f32),
 }
+
+pub const EQ_BANDS: usize = 5;
+pub const EQ_FREQS: [f32; EQ_BANDS] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+pub const EQ_LABELS: [&str; EQ_BANDS] = ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"];
+pub const EQ_PRESETS: [(&str, [f32; EQ_BANDS]); 6] = [
+    ("Flat", [0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Bass Boost", [6.0, 4.0, 0.0, 0.0, 1.0]),
+    ("Vocal", [-2.0, -1.0, 3.5, 4.0, 1.5]),
+    ("Acoustic", [2.5, 1.5, 1.0, 2.5, 3.0]),
+    ("Electronic", [5.0, 3.0, -1.5, 2.0, 4.5]),
+    ("Late Night", [3.0, 1.0, 0.0, -2.5, -4.0]),
+];
 
 pub enum AudioEvent {
     Finished { generation: u64 },
@@ -87,6 +101,12 @@ pub struct AudioStatus {
     automix: AtomicBool,
     /// Tempo estimate of the playing song in BPM (f32 bits); 0 until one is heard.
     bpm: AtomicU32,
+    /// Playback speed factor (f32 bits; 0 means 1.0×).
+    speed: AtomicU32,
+    /// 5-band equalizer state shared lock-free with `Meter`.
+    eq_enabled: AtomicBool,
+    eq_gains: [AtomicU32; EQ_BANDS],
+    eq_gen: AtomicU32,
     mix_generation: AtomicU64,
     mix_duration_ms: AtomicU32,
     mix_active: AtomicBool,
@@ -108,7 +128,13 @@ impl AudioStatus {
             return Duration::from_millis(pos);
         }
         let age = now_ms().saturating_sub(self.sampled_at.load(Ordering::Relaxed)).min(250);
-        Duration::from_millis(pos + age)
+        let scaled = (age as f32 * self.speed_factor()).round() as u64;
+        Duration::from_millis(pos + scaled)
+    }
+
+    pub fn speed_factor(&self) -> f32 {
+        let bits = self.speed.load(Ordering::Relaxed);
+        if bits == 0 { 1.0 } else { f32::from_bits(bits).clamp(0.75, 1.5) }
     }
 
     pub fn outgoing_position(&self) -> Duration {
@@ -335,6 +361,112 @@ impl MixFx {
 /// Pass-through source that tracks loudness (RMS over ~23 ms windows, smoothed) and
 /// applies crossfade ramps. `fade_out` is set by the audio thread to the fade-out
 /// length in ms (0 = keep playing); a new value restarts it from the current gain.
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z: [[f32; 2]; 8],
+}
+
+impl Default for Biquad {
+    fn default() -> Self {
+        Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z: [[0.0; 2]; 8] }
+    }
+}
+
+impl Biquad {
+    fn set_peaking(&mut self, sr: f32, freq: f32, gain_db: f32) {
+        let db = gain_db.clamp(-12.0, 12.0);
+        if db.abs() < 0.05 || sr <= 100.0 {
+            self.b0 = 1.0;
+            self.b1 = 0.0;
+            self.b2 = 0.0;
+            self.a1 = 0.0;
+            self.a2 = 0.0;
+            return;
+        }
+        let a = 10f32.powf(db / 40.0);
+        let f0 = freq.min(sr * 0.45);
+        let w0 = std::f32::consts::TAU * f0 / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() * 0.5; // Q = 1.0
+        let a0 = 1.0 + alpha / a;
+        self.b0 = (1.0 + alpha * a) / a0;
+        self.b1 = (-2.0 * cos_w0) / a0;
+        self.b2 = (1.0 - alpha * a) / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha / a) / a0;
+    }
+
+    #[inline]
+    fn process(&mut self, ch: usize, x: f32) -> f32 {
+        let st = &mut self.z[ch];
+        let y = self.b0 * x + st[0];
+        st[0] = self.b1 * x - self.a1 * y + st[1];
+        st[1] = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+struct EqFilter {
+    enabled: bool,
+    bands: [Biquad; EQ_BANDS],
+    sample_rate: f32,
+    channels: usize,
+    ch: usize,
+    seen_gen: u32,
+}
+
+impl EqFilter {
+    fn new(sample_rate: u32, channels: u16, status: &AudioStatus) -> Self {
+        let mut f = Self {
+            enabled: false,
+            bands: std::array::from_fn(|_| Biquad::default()),
+            sample_rate: sample_rate as f32,
+            channels: (channels as usize).clamp(1, 8),
+            ch: 0,
+            seen_gen: u32::MAX,
+        };
+        f.sync(status);
+        f
+    }
+
+    fn sync(&mut self, status: &AudioStatus) {
+        let g = status.eq_gen.load(Ordering::Relaxed);
+        if g == self.seen_gen {
+            return;
+        }
+        self.seen_gen = g;
+        self.enabled = status.eq_enabled.load(Ordering::Relaxed);
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            let db = f32::from_bits(status.eq_gains[i].load(Ordering::Relaxed));
+            band.set_peaking(self.sample_rate, EQ_FREQS[i], db);
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, mut s: f32) -> f32 {
+        let ch = self.ch;
+        self.ch = (ch + 1) % self.channels;
+        if !self.enabled {
+            return s;
+        }
+        for band in &mut self.bands {
+            s = band.process(ch, s);
+        }
+        s.clamp(-1.8, 1.8)
+    }
+
+    fn reset(&mut self) {
+        for band in &mut self.bands {
+            band.z = [[0.0; 2]; 8];
+        }
+        self.ch = 0;
+    }
+}
+
 struct Meter<S> {
     inner: S,
     status: Arc<AudioStatus>,
@@ -350,6 +482,7 @@ struct Meter<S> {
     analysis: Arc<OnceLock<Option<f32>>>,
     analysis_acc: f32,
     fx: Option<MixFx>,
+    eq: EqFilter,
 }
 
 /// How many windows Automix reads for a beat before it settles for the plain length.
@@ -447,7 +580,8 @@ impl<S: rodio::Source> Meter<S> {
         if let Some(fx) = &mut fx {
             fx.begin(analysis.get().copied().flatten().unwrap_or(0.0));
         }
-        let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx };
+        let eq = EqFilter::new(inner.sample_rate().get(), inner.channels().get(), &status);
+        let mut m = Self { inner, status, fade_out, seen_out: 0, ramp: None, mix, acc: 0.0, n: 0, smooth: 0.0, tempo, analysis, analysis_acc: 0.0, fx, eq };
         if fade_in_ms > 0 {
             m.ramp = Some(if mix { Ramp::MixIn { at: 0, len: m.samples(fade_in_ms) } } else { Ramp::In { at: 0, len: m.samples(fade_in_ms) } });
         }
@@ -480,6 +614,10 @@ impl<S: rodio::Source> Iterator for Meter<S> {
             return None;
         }
         let mut s = self.inner.next()?;
+        if (self.n & 63) == 0 {
+            self.eq.sync(&self.status);
+        }
+        s = self.eq.process(s);
         if !self.tempo.done {
             self.analysis_acc += s * s;
         }
@@ -547,6 +685,7 @@ impl<S: rodio::Source> rodio::Source for Meter<S> {
         if let Some(fx) = &mut self.fx {
             fx.reset();
         }
+        self.eq.reset();
         Ok(())
     }
 }
@@ -592,6 +731,20 @@ impl AudioHandle {
     pub fn set_volume(&self, v: f32) {
         self.status.volume.store(v.to_bits(), Ordering::Relaxed);
         self.send(AudioCmd::Volume(v));
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let s = speed.clamp(0.75, 1.5);
+        self.status.speed.store(s.to_bits(), Ordering::Relaxed);
+        self.send(AudioCmd::SetSpeed(s));
+    }
+
+    pub fn set_eq(&self, enabled: bool, gains_db: [f32; EQ_BANDS]) {
+        self.status.eq_enabled.store(enabled, Ordering::Relaxed);
+        for (i, g) in gains_db.iter().enumerate() {
+            self.status.eq_gains[i].store(g.clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
+        }
+        self.status.eq_gen.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -902,6 +1055,7 @@ pub fn spawn(volume: f32, log_volume: bool, device: Option<String>, events: Send
     let status = Arc::new(AudioStatus::default());
     status.volume.store(volume.to_bits(), Ordering::Relaxed);
     status.log_volume.store(log_volume, Ordering::Relaxed);
+    status.speed.store(1.0f32.to_bits(), Ordering::Relaxed);
     let st = status.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -927,8 +1081,10 @@ fn run(
         let _ = events.send(AudioEvent::Error("No audio output device".into()));
         wake();
     }
+    let mut speed = status.speed_factor();
     let mut player = Player::connect_new(&output.mixer);
     player.set_volume(slider_gain(&status, volume));
+    player.set_speed(speed);
     // The playing source's fade-out control (see `Meter`).
     let mut fade_out = Arc::new(AtomicU32::new(0));
     // Songs fading out under the current one (more than one only for a moment).
@@ -1049,6 +1205,7 @@ fn run(
                 if !paused && !player.empty() {
                     fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                     let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
+                    player.set_speed(speed);
                     fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: None, natural: false });
                 } else {
                     player.clear();
@@ -1111,6 +1268,7 @@ fn run(
                 let left = length.map(|d| d.saturating_sub(offset + player.get_pos()));
                 log::debug!("audio: handing off from generation {current}, {left:?} left");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
+                player.set_speed(speed);
                 fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), natural: ending_sent });
                 current = 0;
                 status.playing_gen.store(0, Ordering::Relaxed);
@@ -1130,6 +1288,7 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
+                        player.set_speed(speed);
                         fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: None, natural: false });
                     } else {
                         player.clear();
@@ -1223,6 +1382,13 @@ fn run(
                 player.set_volume(v * norm_gain(&status, shared.as_deref()));
                 for f in &fading {
                     f.player.set_volume(v * norm_gain(&status, f.shared.as_deref()));
+                }
+            }
+            Ok(AudioCmd::SetSpeed(sp)) => {
+                speed = sp.clamp(0.75, 1.5);
+                player.set_speed(speed);
+                for f in &fading {
+                    f.player.set_speed(speed);
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -1579,5 +1745,20 @@ mod tests {
         assert!((audio.volume() - 0.5).abs() < 1e-6);
         audio.set_log_volume(false);
         assert!((audio.volume() - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn eq_filter_identity_and_reset() {
+        let status = AudioStatus::default();
+        let mut eq = EqFilter::new(48000, 2, &status);
+        assert!((eq.process(0.42) - 0.42).abs() < 1e-6);
+        status.eq_enabled.store(true, Ordering::Relaxed);
+        status.eq_gains[0].store(6.0f32.to_bits(), Ordering::Relaxed);
+        status.eq_gen.fetch_add(1, Ordering::Relaxed);
+        eq.sync(&status);
+        let y = eq.process(0.25);
+        assert!(y.is_finite() && y > 0.25);
+        eq.reset();
+        assert_eq!(eq.ch, 0);
     }
 }

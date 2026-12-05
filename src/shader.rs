@@ -20,6 +20,7 @@ uniform float u_intensity;
 uniform float u_scale;
 uniform float u_saturation;
 uniform float u_dim;
+uniform float u_blur;
 uniform vec2 u_resolution;
 IN vec2 v_uv;
 #if NEW_SHADER_INTERFACE
@@ -61,6 +62,25 @@ float hash(vec3 p) {
   return fract((p.x + p.y) * p.z);
 }
 
+vec3 sample_bg(vec2 w) {
+  vec3 c0 = mix(TEX(u_b, w).rgb, TEX(u_a, w).rgb, u_blend);
+  if (u_blur <= 0.002) {
+    return c0;
+  }
+  float r = u_blur * 0.045;
+  float d = r * 0.70710678;
+  vec3 acc = c0 * 4.0;
+  acc += mix(TEX(u_b, clamp(w + vec2( r,  0.0), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2( r,  0.0), 0.0, 1.0)).rgb, u_blend) * 2.0;
+  acc += mix(TEX(u_b, clamp(w + vec2(-r,  0.0), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2(-r,  0.0), 0.0, 1.0)).rgb, u_blend) * 2.0;
+  acc += mix(TEX(u_b, clamp(w + vec2(0.0,  r), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2(0.0,  r), 0.0, 1.0)).rgb, u_blend) * 2.0;
+  acc += mix(TEX(u_b, clamp(w + vec2(0.0, -r), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2(0.0, -r), 0.0, 1.0)).rgb, u_blend) * 2.0;
+  acc += mix(TEX(u_b, clamp(w + vec2( d,  d), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2( d,  d), 0.0, 1.0)).rgb, u_blend);
+  acc += mix(TEX(u_b, clamp(w + vec2(-d,  d), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2(-d,  d), 0.0, 1.0)).rgb, u_blend);
+  acc += mix(TEX(u_b, clamp(w + vec2( d, -d), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2( d, -d), 0.0, 1.0)).rgb, u_blend);
+  acc += mix(TEX(u_b, clamp(w + vec2(-d, -d), 0.0, 1.0)).rgb, TEX(u_a, clamp(w + vec2(-d, -d), 0.0, 1.0)).rgb, u_blend);
+  return acc / 16.0;
+}
+
 void main() {
   // Zoom in so warped edges never show the clamp.
   vec2 uv = (v_uv - 0.5) / u_scale + 0.5;
@@ -73,7 +93,7 @@ void main() {
   vec2 warp = vec2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
   vec2 w = clamp(uv + warp * u_intensity, 0.0, 1.0);
 
-  vec3 color = mix(TEX(u_b, w).rgb, TEX(u_a, w).rgb, u_blend);
+  vec3 color = sample_bg(w);
 
   vec2 c = v_uv - 0.5;
   color *= 1.0 - dot(c, c) * 0.3;
@@ -106,7 +126,10 @@ struct U {
   scale: f32,
   saturation: f32,
   dim: f32,
+  blur: f32,
+  _pad0: f32,
   resolution: vec2<f32>,
+  _pad1: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex_a: texture_2d<f32>;
@@ -158,6 +181,33 @@ fn hash(q: vec3<f32>) -> f32 {
   return fract((p.x + p.y) * p.z);
 }
 
+fn sample_bg(w: vec2<f32>) -> vec3<f32> {
+  let c0 = mix(textureSample(tex_b, samp, w).rgb, textureSample(tex_a, samp, w).rgb, u.blend);
+  if (u.blur <= 0.002) {
+    return c0;
+  }
+  let r = u.blur * 0.045;
+  let d = r * 0.70710678;
+  var acc = c0 * 4.0;
+  let o1 = clamp(w + vec2<f32>( r,  0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o2 = clamp(w + vec2<f32>(-r,  0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o3 = clamp(w + vec2<f32>(0.0,  r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o4 = clamp(w + vec2<f32>(0.0, -r), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o5 = clamp(w + vec2<f32>( d,  d), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o6 = clamp(w + vec2<f32>(-d,  d), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o7 = clamp(w + vec2<f32>( d, -d), vec2<f32>(0.0), vec2<f32>(1.0));
+  let o8 = clamp(w + vec2<f32>(-d, -d), vec2<f32>(0.0), vec2<f32>(1.0));
+  acc = acc + mix(textureSample(tex_b, samp, o1).rgb, textureSample(tex_a, samp, o1).rgb, u.blend) * 2.0;
+  acc = acc + mix(textureSample(tex_b, samp, o2).rgb, textureSample(tex_a, samp, o2).rgb, u.blend) * 2.0;
+  acc = acc + mix(textureSample(tex_b, samp, o3).rgb, textureSample(tex_a, samp, o3).rgb, u.blend) * 2.0;
+  acc = acc + mix(textureSample(tex_b, samp, o4).rgb, textureSample(tex_a, samp, o4).rgb, u.blend) * 2.0;
+  acc = acc + mix(textureSample(tex_b, samp, o5).rgb, textureSample(tex_a, samp, o5).rgb, u.blend);
+  acc = acc + mix(textureSample(tex_b, samp, o6).rgb, textureSample(tex_a, samp, o6).rgb, u.blend);
+  acc = acc + mix(textureSample(tex_b, samp, o7).rgb, textureSample(tex_a, samp, o7).rgb, u.blend);
+  acc = acc + mix(textureSample(tex_b, samp, o8).rgb, textureSample(tex_a, samp, o8).rgb, u.blend);
+  return acc / 16.0;
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let uv = (in.uv - 0.5) / u.scale + 0.5;
@@ -170,7 +220,7 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let warp = vec2<f32>(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
   let w = clamp(uv + warp * u.intensity, vec2<f32>(0.0), vec2<f32>(1.0));
 
-  var color = mix(textureSample(tex_b, samp, w).rgb, textureSample(tex_a, samp, w).rgb, u.blend);
+  var color = sample_bg(w);
 
   let c = in.uv - 0.5;
   color = color * (1.0 - dot(c, c) * 0.3);
@@ -190,6 +240,8 @@ pub struct Params {
     pub saturation: f32,
     /// Brightness multiplier (lower behind text-heavy pages).
     pub dim: f32,
+    /// Backdrop blur intensity (0.0 crisp cover .. 1.0 soft wash).
+    pub blur: f32,
     /// Extra zoom (audio-reactive pulse rides on this).
     pub scale: f32,
 }
@@ -201,11 +253,11 @@ struct Gl {
     /// Index of the texture holding the current art.
     cur: usize,
     /// Uniform locations, looked up once: u_a, u_b, u_blend, u_time, u_intensity,
-    /// u_scale, u_saturation, u_dim, u_resolution.
-    loc: [Option<glow::UniformLocation>; 9],
+    /// u_scale, u_saturation, u_dim, u_blur, u_resolution.
+    loc: [Option<glow::UniformLocation>; 10],
 }
 
-const UNIFORMS: [&str; 9] = ["u_a", "u_b", "u_blend", "u_time", "u_intensity", "u_scale", "u_saturation", "u_dim", "u_resolution"];
+const UNIFORMS: [&str; 10] = ["u_a", "u_b", "u_blend", "u_time", "u_intensity", "u_scale", "u_saturation", "u_dim", "u_blur", "u_resolution"];
 
 /// The wgpu side, kept in egui-wgpu's callback resources.
 struct Wgpu {
@@ -231,7 +283,7 @@ impl Background {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("background"), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("background uniforms"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -398,7 +450,7 @@ impl Background {
                 }
                 gl.use_program(Some(s.program));
                 gl.bind_vertex_array(Some(s.vao));
-                let [a, b, blend, time, intensity, scale, saturation, dim, resolution] = s.loc.each_ref();
+                let [a, b, blend, time, intensity, scale, saturation, dim, blur, resolution] = s.loc.each_ref();
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(s.tex[s.cur]));
                 gl.uniform_1_i32(a.as_ref(), 0);
@@ -412,6 +464,7 @@ impl Background {
                 gl.uniform_1_f32(scale.as_ref(), p.scale);
                 gl.uniform_1_f32(saturation.as_ref(), p.saturation);
                 gl.uniform_1_f32(dim.as_ref(), p.dim);
+                gl.uniform_1_f32(blur.as_ref(), p.blur);
                 let vp = info.viewport_in_pixels();
                 gl.uniform_2_f32(resolution.as_ref(), vp.width_px as f32, vp.height_px as f32);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
@@ -456,7 +509,7 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuPaint {
         }
         let p = &self.p;
         let px = self.rect.size() * screen.pixels_per_point;
-        let u = [p.blend, p.time, p.intensity, p.scale, p.saturation, p.dim, px.x, px.y];
+        let u = [p.blend, p.time, p.intensity, p.scale, p.saturation, p.dim, p.blur, 0.0, px.x, px.y, 0.0, 0.0];
         queue.write_buffer(&s.uniforms, 0, &u.iter().flat_map(|f| f.to_ne_bytes()).collect::<Vec<u8>>());
         Vec::new()
     }

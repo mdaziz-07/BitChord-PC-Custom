@@ -100,6 +100,8 @@ pub enum Action {
     QueueRemove(usize),
     /// A queue row one place up (`dir` negative) or down.
     QueueMove(usize, isize),
+    /// Drag-reorder an upcoming queue row from `from` to `to`.
+    QueueMoveTo(usize, usize),
     /// Open up next (the player's) or the queue drawer (the bar's).
     ViewQueue,
     Seek(f32),
@@ -436,6 +438,8 @@ pub struct App {
     appearance: theme::Appearance,
     anim_bg: bool,
     reactive_bg: bool,
+    /// Backdrop blur strength (0.0 = crisp cover look, 1.0 = heavy ambient blur).
+    bg_blur: f32,
     /// Apple's moving album art. Off unless asked for: a sleeve needs a decoder, a
     /// frame and a texture each, and they add up while the music plays.
     animated_artwork: bool,
@@ -446,6 +450,11 @@ pub struct App {
     /// DJ-style handoff: the next song eases in under the last one (see `audio::Ramp`).
     automix: bool,
     crossfade_secs: u32,
+    eq_enabled: bool,
+    eq_preset: String,
+    eq_gains: [f32; crate::audio::EQ_BANDS],
+    playback_speed: f32,
+    pub(super) sleep_timer: SleepTimer,
     /// The next song starts because this one is ending: crossfade into it.
     handoff: bool,
     /// The handoff just begun, for the play that starts the next song to pick up.
@@ -573,6 +582,14 @@ pub struct App {
     dialog: Option<Dialog>,
     share_pending: Option<String>,
     smoke: Option<String>,
+}
+
+/// Active sleep timer state (pauses playback when the countdown or song ends).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SleepTimer {
+    Off,
+    Countdown { end_at: f64 },
+    EndOfSong,
 }
 
 /// Longest crossfade offered, in seconds.
@@ -791,6 +808,7 @@ impl App {
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
+            bg_blur: get("bg_blur").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.35).clamp(0.0, 1.0),
             animated_artwork: get("animated_artwork").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
@@ -799,6 +817,11 @@ impl App {
             pending_mix: None,
             mix_from: None,
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
+            eq_enabled: get("eq_enabled").is_some_and(|v| v == "1"),
+            eq_preset: get("eq_preset").unwrap_or_else(|| "Flat".to_owned()),
+            eq_gains: parse_eq_gains(get("eq_gains").as_deref()),
+            playback_speed: get("playback_speed").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.75, 1.5),
+            sleep_timer: SleepTimer::Off,
             segments: None,
             segment_skipped: f64::NEG_INFINITY,
             best_part: None,
@@ -904,6 +927,8 @@ impl App {
         }
         jam::dev_hooks(&mut app);
         app.audio.set_normalize(app.normalize);
+        app.apply_eq();
+        app.audio.set_speed(app.playback_speed);
         app.set_crossfade();
         app
     }
@@ -1279,6 +1304,7 @@ impl eframe::App for App {
         self.sync_lastfm();
         self.sync_server_queue(ctx, now);
         self.tick_updates(ctx, now);
+        self.tick_sleep_timer(ctx, now);
         let np = widgets::NowPlaying {
             song: self.current_id().map(str::to_owned),
             source: self.queue_source.clone(),
@@ -1304,9 +1330,6 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         } else if (self.np_open || (self.page == Page::Home && self.home_lyrics_open)) && playing && !self.mini.busy() {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        } else if playing && self.mini.showing() && self.mini.lyrics {
-            // The band's line lights word by word; four frames a second reads as a lag.
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if playing && widgets::equalizer_shown(ctx) {
             // The playing row's bars need a steady, full rate to read as smooth.
@@ -1595,6 +1618,7 @@ impl eframe::App for App {
         }
         storage.set_string("anim_bg", b(self.anim_bg));
         storage.set_string("reactive_bg", b(self.reactive_bg));
+        storage.set_string("bg_blur", format!("{:.3}", self.bg_blur));
         storage.set_string("animated_artwork", b(self.animated_artwork));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
@@ -1605,6 +1629,10 @@ impl eframe::App for App {
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("automix", b(self.automix));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());
+        storage.set_string("eq_enabled", b(self.eq_enabled));
+        storage.set_string("eq_preset", self.eq_preset.clone());
+        storage.set_string("eq_gains", self.eq_gains.map(|v| format!("{v:.2}")).join(","));
+        storage.set_string("playback_speed", format!("{:.2}", self.playback_speed));
         storage.set_string("show_roman", b(self.show_roman));
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("fullscreen_show_info", b(self.fullscreen_show_info));
@@ -1816,6 +1844,18 @@ pub fn shuffle<T>(v: &mut [T]) {
 fn updatable() -> bool {
     static UPDATABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *UPDATABLE.get_or_init(|| crate::update::installed() || crate::update::portable_dir().is_some())
+}
+
+fn parse_eq_gains(raw: Option<&str>) -> [f32; crate::audio::EQ_BANDS] {
+    let mut gains = [0.0f32; crate::audio::EQ_BANDS];
+    if let Some(s) = raw {
+        for (i, part) in s.split(',').take(crate::audio::EQ_BANDS).enumerate() {
+            if let Ok(v) = part.trim().parse::<f32>() {
+                gains[i] = v.clamp(-12.0, 12.0);
+            }
+        }
+    }
+    gains
 }
 
 pub fn fmt_time(secs: u32) -> String {

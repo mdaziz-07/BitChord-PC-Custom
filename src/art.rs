@@ -2,11 +2,12 @@
 //!
 //! Follows Kawarp's pipeline (MIT, Better Lyrics, used by better-lyrics-shaders):
 //! tint the dark areas, then blur heavily. Kawarp does this on the GPU every frame;
-//! here it runs once per track on a 64×64 image, so the per-frame shader is cheap.
+//! here it runs once per track on a 160×160 image with a subtle tint + light soften,
+//! while adjustable Gaussian-like blur runs smoothly on the GPU.
 
 use egui::Color32;
 
-pub const SIZE: u32 = 64;
+pub const SIZE: u32 = 160;
 
 #[derive(Clone)]
 pub struct Art {
@@ -30,13 +31,11 @@ pub fn process(bytes: &[u8]) -> anyhow::Result<Art> {
         let luma = (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0;
         let dark = 1.0 - smoothstep(0.0, 0.5, luma);
         for c in 0..3 {
-            p[c] += (tint[c] - p[c]) * dark * 0.45;
+            p[c] += (tint[c] - p[c]) * dark * 0.35;
         }
     }
-    // Three box-blur passes approximate a wide Gaussian (Kawarp runs 8 Kawase passes).
-    for _ in 0..3 {
-        px = box_blur(&px, SIZE as usize, 6);
-    }
+    // Single light soften pass keeps cover shapes recognizable; the shader applies adjustable blur.
+    px = box_blur(&px, SIZE as usize, 1);
     let rgba = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
     Ok(Art { rgba, accent })
 }

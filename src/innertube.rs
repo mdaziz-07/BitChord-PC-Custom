@@ -129,10 +129,11 @@ pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: 
 }
 
 /// The most-replayed ("best part") window of a track from YouTube's heatmap, in seconds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BestPart {
     pub start: f64,
     pub end: f64,
+    pub points: Vec<f32>,
 }
 
 /// Ask YouTube's WEB `/next` endpoint for the track's Most Replayed heatmap and pick its peak window.
@@ -221,7 +222,8 @@ fn parse_best_part(resp: &Value) -> Option<BestPart> {
     }
     let start = markers[lo].0;
     let end = markers[hi].1.min(start + 35.0).max((start + 10.0).min(markers[max_idx - 1].1));
-    (end > start + 1.0).then_some(BestPart { start, end })
+    let points = markers.iter().map(|m| m.2.clamp(0.0, 1.0) as f32).collect();
+    (end > start + 1.0).then_some(BestPart { start, end, points })
 }
 
 #[cfg(test)]
@@ -246,6 +248,8 @@ mod heatmap_tests {
         }
         let v = json!({"a": {"markersList": {"markerType": "MARKER_TYPE_HEATMAP", "markers": markers}}});
         let best = parse_best_part(&v).unwrap();
-        assert_eq!(best, BestPart { start: 50.0, end: 65.0 });
+        assert_eq!(best.start, 50.0);
+        assert_eq!(best.end, 65.0);
+        assert_eq!(best.points.len(), 20);
     }
 }

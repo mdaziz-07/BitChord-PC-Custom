@@ -181,6 +181,17 @@ impl Queue {
         true
     }
 
+    /// Move upcoming queue row `from` to `to`; both must stay after the current song.
+    pub fn move_to(&mut self, from: usize, to: usize) -> bool {
+        let first = self.index.map_or(0, |c| c + 1);
+        if from < first || to < first || from >= self.tracks.len() || to >= self.tracks.len() || from == to {
+            return false;
+        }
+        let item = self.tracks.remove(from);
+        self.tracks.insert(to, item);
+        true
+    }
+
     /// Radio songs for `seed` join the end, without the seed or songs already queued.
     /// Returns whether the song playing was the last one.
     pub fn add_radio(&mut self, seed: &str, tracks: Vec<Track>) -> bool {

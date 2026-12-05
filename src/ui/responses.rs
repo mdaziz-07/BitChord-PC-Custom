@@ -32,7 +32,11 @@ impl App {
             match ev {
                 AudioEvent::Finished { generation } if generation == self.generation && self.jam.follows() => {}
                 AudioEvent::Finished { generation } if generation == self.generation => {
-                    if self.queue.repeat == Repeat::One {
+                    if self.sleep_timer == super::SleepTimer::EndOfSong {
+                        self.sleep_timer = super::SleepTimer::Off;
+                        self.audio.send(AudioCmd::Stop);
+                        self.toast("Sleep timer finished");
+                    } else if self.queue.repeat == Repeat::One {
                         self.play_current();
                     } else {
                         // The sleeve was this song's: put it down rather than keep its
@@ -43,7 +47,7 @@ impl App {
                 }
                 AudioEvent::Finished { .. } => {}
                 // Crossfade into the next song; repeat-one and the end of the queue wait for the end.
-                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.follows() && self.queue.repeat != Repeat::One => {
+                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.follows() && self.queue.repeat != Repeat::One && self.sleep_timer != super::SleepTimer::EndOfSong => {
                     // Automix: the next song eases in under this one, which keeps the
                     // player until the blend has given the next song the louder half
                     // (see `MixFrom`).

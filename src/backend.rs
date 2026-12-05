@@ -1034,16 +1034,17 @@ impl Backend {
     }
 
     async fn lyrics_for(&self, t: &Track) -> LyricsSet {
-        let artist = t.artist_line();
+        let raw_artist = t.artist_line();
+        let artist = raw_artist.strip_suffix(" - Topic").unwrap_or(&raw_artist);
+        // Prefer the actual playing stream's resolved duration when available so music
+        // video vs album cuts match synced lyrics accurately.
+        let duration = self.stream_duration(&t.id, t.duration.is_some()).await.or(t.duration);
         let query = lyrics::Query {
             video_id: &t.id,
             song: &t.title,
-            artist: &artist,
+            artist,
             album: t.album.as_ref().map(|a| a.name.as_str()),
-            duration: match t.duration {
-                Some(d) => Some(d),
-                None => self.stream_duration(&t.id).await,
-            },
+            duration,
         };
         let mut set = self.lyrics.fetch(&query).await.unwrap_or_else(|e| {
             log::warn!("lyrics failed: {e:#}");
@@ -1056,20 +1057,22 @@ impl Backend {
         set
     }
 
-    /// The song's length from its stream, for a track listed without one (some home,
-    /// radio and queue rows). Without a duration Better Lyrics only finds plain lyrics,
-    /// so wait for playback to resolve the stream, up to 15 s. The player's own duration
-    /// counts too: starting a song clears it, and a restored session sets it.
-    async fn stream_duration(&self, video_id: &str) -> Option<u32> {
-        for _ in 0..150 {
+    /// The song's length from its decoded stream. When `has_listing` is true we still wait
+    /// briefly (~2.5 s) so a stream cut different from YouTube's listing duration wins;
+    /// otherwise we wait up to 15 s for the decoder to open.
+    async fn stream_duration(&self, video_id: &str, has_listing: bool) -> Option<u32> {
+        let tries = if has_listing { 25 } else { 150 };
+        for _ in 0..tries {
             let ms = self.current.lock().unwrap().as_ref().filter(|(id, _)| id == video_id).map(|(_, s)| s.duration_ms);
-            let ms = ms.filter(|ms| *ms > 0).or_else(|| self.audio.status.duration().map(|d| d.as_millis() as u64));
+            let ms = ms.filter(|ms| *ms > 0).or_else(|| (!has_listing).then(|| self.audio.status.duration().map(|d| d.as_millis() as u64)).flatten());
             if let Some(ms) = ms.filter(|ms| *ms > 0) {
                 return Some((ms / 1000) as u32);
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        log::info!("lyrics: no duration for {video_id}");
+        if !has_listing {
+            log::info!("lyrics: no duration for {video_id}");
+        }
         None
     }
 
