@@ -57,7 +57,7 @@ const RACE_BUDGET: Duration = Duration::from_secs(19);
 const CHECK_QUERY: &str = "Blinding Lights The Weeknd";
 
 /// What the player says about the stream it is playing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Info {
     /// The addon's own name (or its host when it publishes none).
     pub source: String,

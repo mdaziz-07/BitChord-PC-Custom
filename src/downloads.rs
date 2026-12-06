@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
-use crate::stream::Shared;
+use crate::stream::{Format, Shared};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -26,6 +26,12 @@ struct Entry {
     /// The song as it was downloaded, for the Downloads page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     song: Option<Track>,
+    /// Container extension when saved from a hi-res addon (`flac`, `m4a`, `wav`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format_ext: Option<String>,
+    /// Stream metadata preserved for offline hi-res playback badges and specs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    info: Option<crate::hires::Info>,
 }
 
 struct State {
@@ -145,15 +151,64 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
     let entry = STATE.read().unwrap().index.get(video_id).cloned()?;
     let data = std::fs::read(&entry.path).ok()?;
     log::info!("{video_id}: playing the downloaded file");
-    Some(Shared::from_bytes(data, entry.duration_ms, entry.loudness_db))
+    let ext = entry
+        .format_ext
+        .as_deref()
+        .or_else(|| entry.path.extension().and_then(|s| s.to_str()))
+        .unwrap_or("m4a")
+        .to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "flac" => Format::File { hint: "flac", mime: Some("audio/flac".into()) },
+        "wav" => Format::File { hint: "wav", mime: Some("audio/wav".into()) },
+        "mp3" => Format::File { hint: "mp3", mime: Some("audio/mpeg".into()) },
+        "ogg" => Format::File { hint: "ogg", mime: Some("audio/ogg".into()) },
+        "webm" => Format::Opus,
+        _ if entry.info.as_ref().is_some_and(|i| i.lossless()) => Format::File { hint: "m4a", mime: Some("audio/mp4".into()) },
+        _ => Format::Aac,
+    };
+    Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, format, entry.info))
+}
+
+fn detect_ext(audio: &[u8], format: &Format) -> &'static str {
+    if audio.starts_with(b"fLaC") {
+        return "flac";
+    }
+    if audio.starts_with(b"RIFF") {
+        return "wav";
+    }
+    if audio.starts_with(b"OggS") {
+        return "ogg";
+    }
+    if audio.get(4..8).is_some_and(|b| b == b"ftyp") {
+        return "m4a";
+    }
+    if audio.starts_with(b"ID3") || audio.get(0..2).is_some_and(|b| b[0] == 0xff && (b[1] & 0xe0) == 0xe0) {
+        return "mp3";
+    }
+    match format {
+        Format::File { hint, .. } => *hint,
+        Format::Aac => "m4a",
+        Format::Opus => "webm",
+        Format::Pcm { .. } => "wav",
+    }
 }
 
 /// Write a downloaded song into the folder and remember it. Returns the file.
 /// `stands_for`: the music video `t` is the song version of.
-pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>) -> anyhow::Result<PathBuf> {
+#[allow(clippy::too_many_arguments)]
+pub fn save(
+    t: &Track,
+    audio: &[u8],
+    duration_ms: u64,
+    loudness_db: Option<f32>,
+    cover: Option<Vec<u8>>,
+    stands_for: Option<String>,
+    format: &Format,
+    info: Option<crate::hires::Info>,
+) -> anyhow::Result<PathBuf> {
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
-    let ext = if audio.get(4..8) == Some(b"ftyp") { "m4a" } else { "webm" };
+    let ext = detect_ext(audio, format);
     // A file already there for this song is replaced; another song's isn't.
     let mine = STATE.read().unwrap().index.get(&t.id).map(|e| e.path.clone());
     let stem = file_stem(t);
@@ -167,7 +222,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     // YouTube's files say they're DASH segments ("dash" brand); as a file of its own,
     // call it audio, which some players and Explorer go by.
     let mut audio = audio.to_vec();
-    if audio.get(8..12) == Some(b"dash") {
+    if ext == "m4a" && audio.get(8..12) == Some(b"dash") {
         audio[8..12].copy_from_slice(b"M4A ");
     }
     std::fs::write(&part, &audio)?;
@@ -181,7 +236,18 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     let mut st = STATE.write().unwrap();
     // Every entry keeps its song, so the Downloads page can list it later.
     let song = Some(t.clone());
-    st.index.insert(t.id.clone(), Entry { path: path.clone(), duration_ms, loudness_db, stands_for, song });
+    st.index.insert(
+        t.id.clone(),
+        Entry {
+            path: path.clone(),
+            duration_ms,
+            loudness_db,
+            stands_for,
+            song,
+            format_ext: Some(ext.to_owned()),
+            info,
+        },
+    );
     if let Ok(json) = serde_json::to_vec(&st.index) {
         let _ = std::fs::write(&st.file, json);
     }
@@ -250,5 +316,13 @@ mod tests {
         let t = track("What? / Why: \"Now\"...", vec![Link { name: "AC/DC".into(), id: None }]);
         assert_eq!(file_stem(&t), "AC_DC - What_ _ Why_ _Now_");
         assert_eq!(file_stem(&track("...", Vec::new())), "abc");
+    }
+
+    #[test]
+    fn detect_ext_identifies_containers() {
+        assert_eq!(detect_ext(b"fLaC\x00\x00\x00", &Format::Aac), "flac");
+        assert_eq!(detect_ext(b"\x00\x00\x00\x20ftypM4A ", &Format::Opus), "m4a");
+        assert_eq!(detect_ext(b"RIFF\x00\x00\x00\x00", &Format::Pcm { rate: 48000, channels: 2 }), "wav");
+        assert_eq!(detect_ext(b"unknown", &Format::File { hint: "flac", mime: None }), "flac");
     }
 }
