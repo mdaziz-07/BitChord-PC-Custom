@@ -1413,11 +1413,19 @@ impl Backend {
     async fn download(&self, t: &Track, for_video: Option<String>) -> anyhow::Result<PathBuf> {
         let (source, s) = self.resolve(&t.id, true, Some(t), true, false).await?;
         log::info!("download {}: {} bytes from {source:?} ({:?})", t.id, s.size, s.format);
-        let mut hires_info = s.info.clone();
-        let mut duration_ms = s.duration_ms;
-        let mut loudness_db = s.loudness_db;
-        let (audio, format) = if let Some(data) = s.data {
-            match s.format {
+        let ResolvedStream {
+            url,
+            size,
+            mut duration_ms,
+            user_agent,
+            mut loudness_db,
+            format: s_format,
+            info: mut hires_info,
+            ranging,
+            data,
+        } = s;
+        let (audio, format) = if let Some(data) = data {
+            match s_format {
                 stream::Format::Pcm { rate, channels } => (
                     wrap_wav(&data, rate, channels),
                     stream::Format::File { hint: "wav", mime: Some("audio/wav".to_owned()) },
@@ -1425,8 +1433,8 @@ impl Backend {
                 other => (data, other),
             }
         } else if source == Source::HiRes {
-            match download_hires_bytes(&self.http(), &s.url, &s.user_agent).await {
-                Ok(bytes) => (bytes, s.format),
+            match download_hires_bytes(&self.http(), &url, &user_agent).await {
+                Ok(bytes) => (bytes, s_format),
                 Err(e) => {
                     log::warn!("hi-res download failed for {}, falling back to YouTube: {e:#}", t.id);
                     let (fb_src, fb) = self.resolve(&t.id, true, Some(t), false, false).await?;
@@ -1443,13 +1451,13 @@ impl Backend {
                 }
             }
         } else {
-            let shared = Shared::new(s.size, duration_ms, loudness_db, s.format.clone(), hires_info.clone(), false);
-            stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format.clone(), None)), s.ranging).await;
+            let shared = Shared::new(size, duration_ms, loudness_db, s_format.clone(), hires_info.clone(), false);
+            stream::download(self.http(), url, user_agent, shared.clone(), Some(self.refresher(source, &t.id, s_format.clone(), None)), ranging).await;
             if let Some(e) = shared.error() {
                 anyhow::bail!("{e}");
             }
             let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-            (bytes, s.format)
+            (bytes, s_format)
         };
         let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
             Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),

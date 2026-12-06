@@ -1272,52 +1272,56 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             }
         }
 
-        let (queue, liked, acts) = (&app.queue.tracks, &app.liked, &mut app.actions);
-        widgets::visible_rows(ui, n_rows, |ui, k| {
-            let i = start + k;
-            let t = &queue[i];
-            let current = k == 0 && has_current;
-            let o = widgets::RowOpts {
-                current,
-                queue_remove: (!current).then_some(i),
-                queue_move: (!current && queue.len() > 1).then(|| (i, k > 1, i + 1 < queue.len())),
-                ..rows.opts(liked, t, None, false)
-            };
-            if let Some(d) = drag {
-                let (slot, base) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::ROW_H), Sense::hover());
-                if i == d.from {
-                    let target_slot_y = list_top + (d.target - start) as f32 * stride;
-                    let ph = Rect::from_min_size(pos2(slot.left(), target_slot_y), vec2(slot.width(), widgets::ROW_H));
-                    ui.painter().rect_stroke(ph.shrink(1.0), 8.0, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
-                    return;
-                }
-                let shift_slots = if d.from < d.target && i > d.from && i <= d.target {
-                    -1.0
-                } else if d.target < d.from && i >= d.target && i < d.from {
-                    1.0
-                } else {
-                    0.0
+        let (queue, liked) = (&app.queue.tracks, &app.liked);
+        {
+            let acts = &mut app.actions;
+            widgets::visible_rows(ui, n_rows, |ui, k| {
+                let i = start + k;
+                let t = &queue[i];
+                let current = k == 0 && has_current;
+                let o = widgets::RowOpts {
+                    current,
+                    queue_remove: (!current).then_some(i),
+                    queue_move: (!current && queue.len() > 1).then(|| (i, k > 1, i + 1 < queue.len())),
+                    ..rows.opts(liked, t, None, false)
                 };
-                let anim_id = egui::Id::new(("queue-slide", salt, drop_gen, i));
-                let dy = ui.ctx().animate_value_with_time(anim_id, shift_slots * stride, 0.14);
-                if (dy - shift_slots * stride).abs() > 0.3 {
-                    ui.ctx().request_repaint();
+                if let Some(d) = drag {
+                    let (slot, base) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::ROW_H), Sense::hover());
+                    if i == d.from {
+                        let target_slot_y = list_top + (d.target - start) as f32 * stride;
+                        let ph = Rect::from_min_size(pos2(slot.left(), target_slot_y), vec2(slot.width(), widgets::ROW_H));
+                        ui.painter().rect_stroke(ph.shrink(1.0), 8.0, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
+                        return;
+                    }
+                    let shift_slots = if d.from < d.target && i > d.from && i <= d.target {
+                        -1.0
+                    } else if d.target < d.from && i >= d.target && i < d.from {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let anim_id = egui::Id::new(("queue-slide", salt, drop_gen, i));
+                    let dy = ui.ctx().animate_value_with_time(anim_id, shift_slots * stride, 0.14);
+                    if (dy - shift_slots * stride).abs() > 0.3 {
+                        ui.ctx().request_repaint();
+                    }
+                    let r = slot.translate(vec2(0.0, dy));
+                    let resp = widgets::track_row_in(ui, r, base.id, false, t, &o, acts);
+                    if resp.clicked() {
+                        acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
+                    }
+                } else {
+                    let resp = widgets::track_row(ui, t, &o, acts);
+                    if resp.clicked() {
+                        acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
+                    }
                 }
-                let r = slot.translate(vec2(0.0, dy));
-                let resp = widgets::track_row_in(ui, r, base.id, false, t, &o, &mut *acts);
-                if resp.clicked() {
-                    acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
-                }
-            } else {
-                let resp = widgets::track_row(ui, t, &o, &mut *acts);
-                if resp.clicked() {
-                    acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
-                }
-            }
-        });
+            });
+        }
 
         if let Some(d) = drag {
             let t = &queue[d.from];
+            let acts = &mut app.actions;
             let o = widgets::RowOpts {
                 current: false,
                 queue_remove: Some(d.from),

@@ -922,7 +922,7 @@ pub fn track_row_in(ui: &mut Ui, rect: Rect, base_id: egui::Id, floating: bool, 
         && !floating
     {
         let grip = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
-        let gresp = named(ui.interact(grip, base_id.with("grip"), Sense::drag()), "Drag to reorder queue")
+        let gresp = named(ui.interact(grip, base_id.with("grip"), Sense::click_and_drag()), "Drag to reorder queue")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if gresp.drag_started() {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("queue-drag-start"), (idx, rect.top())));

@@ -170,19 +170,19 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
 }
 
 fn detect_ext(audio: &[u8], format: &Format) -> &'static str {
-    if audio.get(0..4) == Some(b"fLaC") {
+    if audio.starts_with(b"fLaC") {
         return "flac";
     }
-    if audio.get(0..4) == Some(b"RIFF") {
+    if audio.starts_with(b"RIFF") {
         return "wav";
     }
-    if audio.get(0..4) == Some(b"OggS") {
+    if audio.starts_with(b"OggS") {
         return "ogg";
     }
-    if audio.get(4..8) == Some(b"ftyp") {
+    if audio.get(4..8).is_some_and(|b| b == b"ftyp") {
         return "m4a";
     }
-    if audio.get(0..3) == Some(b"ID3") || audio.get(0..2).is_some_and(|b| b[0] == 0xff && (b[1] & 0xe0) == 0xe0) {
+    if audio.starts_with(b"ID3") || audio.get(0..2).is_some_and(|b| b[0] == 0xff && (b[1] & 0xe0) == 0xe0) {
         return "mp3";
     }
     match format {
