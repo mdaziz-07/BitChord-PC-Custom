@@ -1303,31 +1303,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             });
         }
 
-        if let Some(d) = drag {
-            let queue = &app.queue.tracks;
-            let liked = &app.liked;
-            let t = &queue[d.from];
-            let o = widgets::RowOpts {
-                current: false,
-                queue_remove: Some(d.from),
-                queue_move: Some((d.from, d.from > first_upcoming, d.from + 1 < queue.len())),
-                ..rows.opts(liked, t, None, false)
-            };
-            let fr = Rect::from_min_size(pos2(list_left, floating_top), vec2(list_w, widgets::ROW_H));
-            widgets::track_row_in(ui, fr, egui::Id::new(("queue-floating", salt, d.from)), true, t, &o, &mut pending);
-            ui.ctx().request_repaint();
-            if ui.input(|i| !i.pointer.any_down() || i.pointer.any_released()) {
-                if d.target != d.from {
-                    pending.push(Action::QueueMoveTo(d.from, d.target));
-                }
-                drop_gen = drop_gen.wrapping_add(1);
-                ui.ctx().data_mut(|mem| {
-                    mem.insert_temp(gen_key, drop_gen);
-                    mem.remove_temp::<QueueDrag>(drag_key);
-                    mem.remove_temp::<(usize, f32)>(start_key);
-                });
-            }
-        }
+        let _ = (floating_top, drop_gen, gen_key, start_key, drag_key, list_left, list_w, first_upcoming, drag.map(|d| (d.from, d.target)));
         app.actions.extend(pending);
     });
 }
