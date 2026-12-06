@@ -888,7 +888,7 @@ pub struct RowOpts {
     pub queue_move: Option<(usize, bool, bool)>,
 }
 
-const ROW_H: f32 = 56.0;
+pub const ROW_H: f32 = 56.0;
 
 /// A long list of song rows: only the ones on screen are built; the rest is empty space
 /// of the same height. `row(ui, i)` draws row `i`, under an id of its own so its hover
@@ -912,34 +912,39 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     if !ui.is_rect_visible(rect) {
         return base;
     }
+    track_row_in(ui, rect, base.id, false, t, o, acts)
+}
+
+/// Draw a song row at an explicit `rect`, used by both `track_row` and animated queue drag.
+pub fn track_row_in(ui: &mut Ui, rect: Rect, base_id: egui::Id, floating: bool, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
     let drag_idx = o.queue_move.map(|(idx, _, _)| idx);
-    let drag_key = egui::Id::new("queue-drag-idx");
-    let dragging = drag_idx.and_then(|_| ui.ctx().data(|d| d.get_temp::<usize>(drag_key)));
-    let is_dragged = drag_idx.is_some_and(|idx| dragging == Some(idx));
-    if let Some(idx) = drag_idx {
-        let grip = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
-        let gresp = named(ui.interact(grip, base.id.with("grip"), Sense::click_and_drag()), "Drag to reorder queue")
-            .on_hover_cursor(if is_dragged { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-        if gresp.drag_started() {
-            ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
-        }
-        if let Some(from) = dragging
-            && from != idx
-            && ui.input(|i| i.pointer.any_down())
-            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p))
-        {
-            acts.push(Action::QueueMoveTo(from, idx));
-            ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
+    if !floating {
+        if let Some(idx) = drag_idx {
+            let grip = Rect::from_min_max(rect.min, pos2(rect.left() + 28.0, rect.bottom()));
+            let gresp = named(ui.interact(grip, base_id.with("grip"), Sense::click_and_drag()), "Drag to reorder queue")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if gresp.drag_started() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("queue-drag-start"), (idx, rect.top())));
+            }
         }
     }
     // Picking: the cover (left 54 px) plays, the rest of the row picks; queue rows leave the left grip handle alone.
     let grip_pad = if drag_idx.is_some() { 26.0 } else { 0.0 };
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 + grip_pad } else { rect.left() + grip_pad };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
-    let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &t.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), base.id.with("h"), base.contains_pointer(), 0.15);
-    if h > 0.0 || o.current || is_dragged {
-        let a = if is_dragged { 0.13 } else if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
+    let resp = if floating {
+        ui.interact(hit_rect, base_id.with("play"), Sense::hover()).on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        named(ui.interact(hit_rect, base_id.with("play"), Sense::click()), &t.title).on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
+    let hovered = !floating && ui.rect_contains_pointer(rect);
+    let h = theme::anim_bool(ui.ctx(), base_id.with("h"), hovered, 0.15);
+    if floating {
+        ui.painter().rect_filled(rect.translate(vec2(0.0, 2.0)), 8.0, theme::shade(0.35));
+        ui.painter().rect_filled(rect, 8.0, theme::with_alpha(theme::menu_fill(), 0.95));
+        ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, theme::glass(0.18)), egui::StrokeKind::Inside);
+    } else if h > 0.0 || o.current {
+        let a = if o.current { 0.07 + 0.05 * h } else { 0.07 * h };
         ui.painter().rect_filled(rect, 8.0, theme::glass(a));
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
@@ -948,7 +953,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14));
     }
     if o.pick {
-        let p = theme::anim_bool(ui.ctx(), base.id.with("p"), resp.hovered(), 0.12);
+        let p = theme::anim_bool(ui.ctx(), base_id.with("p"), resp.hovered(), 0.12);
         if p > 0.0 {
             ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
         }
@@ -956,7 +961,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let mut x = rect.left() + 10.0;
     let cy = rect.center().y;
     if drag_idx.is_some() {
-        let gc = if is_dragged || h > 0.2 { theme::text() } else { theme::text_dim() };
+        let gc = if floating || h > 0.2 { theme::text() } else { theme::text_dim() };
         for dy in [-4.0, 0.0, 4.0] {
             ui.painter().line_segment([pos2(x - 1.0, cy + dy), pos2(x + 11.0, cy + dy)], egui::Stroke::new(1.6, gc));
         }
@@ -981,7 +986,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         let tr = theme::thumb_radius();
         paint_cover(ui, img, &t.thumbs, tr, 1.0);
         if o.pick {
-            let play = named(ui.interact(img, base.id.with("cover"), Sense::click()), "Play").on_hover_text("Play").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let play = named(ui.interact(img, base_id.with("cover"), Sense::click()), "Play").on_hover_text("Play").on_hover_cursor(egui::CursorIcon::PointingHand);
             if play.clicked() {
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
@@ -1047,16 +1052,16 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         }
     }
     let more_rect = Rect::from_center_size(pos2(rect.right() - 20.0, cy), Vec2::splat(30.0));
-    let more = more_button(ui, more_rect, base.id.with("more"), "Song options");
+    let more = more_button(ui, more_rect, base_id.with("more"), "Song options");
     // A queue row gives the duration's slot to a remove button while the pointer is
     // anywhere left of the ⋯, so the two controls never land on each other.
-    let queue = o.queue_remove.filter(|_| ui.rect_contains_pointer(Rect::from_min_max(rect.min, pos2(more_rect.left(), rect.bottom()))));
+    let queue = o.queue_remove.filter(|_| !floating && ui.rect_contains_pointer(Rect::from_min_max(rect.min, pos2(more_rect.left(), rect.bottom()))));
     if let Some(d) = t.duration.filter(|_| queue.is_none()) {
         ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, super::fmt_time(d), theme::regular(13.0), theme::text_dim());
     }
     if let Some(i) = queue {
         let slot = Rect::from_center_size(pos2(right - dur_w / 2.0, cy), Vec2::splat(28.0));
-        let xr = named(ui.interact(slot, base.id.with("rm"), Sense::click()), "Remove from queue").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let xr = named(ui.interact(slot, base_id.with("rm"), Sense::click()), "Remove from queue").on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().circle_filled(slot.center(), 14.0, theme::panel(0.6));
         icon_at(ui, slot.center(), icon::X, 14.0, theme::text());
         if xr.clicked() {
