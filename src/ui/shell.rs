@@ -1258,7 +1258,31 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             }
         }
 
-        let _ = (list_top, list_left, list_w, stride, drop_gen, gen_key, drag.map(|d| (d.from, d.target, d.grab_y)));
+        if let Some(d) = drag {
+            if d.from < first_upcoming || d.from >= app.queue.tracks.len() {
+                drag = None;
+                ui.ctx().data_mut(|mem| mem.remove_temp::<QueueDrag>(drag_key));
+            }
+        }
+
+        let mut floating_top = 0.0f32;
+        if let Some(mut d) = drag {
+            let min_top = list_top + (first_offset as f32) * stride;
+            let max_top = list_top + (n_rows.saturating_sub(1) as f32) * stride;
+            let py = ui.input(|i| i.pointer.interact_pos())
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                .map_or(min_top + d.grab_y, |p| p.y);
+            floating_top = (py - d.grab_y).clamp(min_top, max_top.max(min_top));
+            let k_target = ((floating_top + stride * 0.5 - list_top) / stride)
+                .floor()
+                .clamp(first_offset as f32, (n_rows.saturating_sub(1) as f32).max(first_offset as f32)) as usize;
+            d.target = (start + k_target).clamp(first_upcoming, app.queue.tracks.len() - 1);
+            drag = Some(d);
+            ui.ctx().data_mut(|mem| mem.insert_temp(drag_key, d));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let _ = (floating_top, list_top, list_left, list_w, stride, drop_gen, gen_key, drag.map(|d| (d.from, d.target, d.grab_y)));
         let (queue, liked, acts, has_current) = (&app.queue.tracks, &app.liked, &mut app.actions, app.queue.index.is_some());
         widgets::visible_rows(ui, n_rows, |ui, k| {
             let i = start + k;
