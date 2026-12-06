@@ -1411,20 +1411,52 @@ impl Backend {
 
     /// Download a song into the downloads folder, at the best quality the account gets.
     async fn download(&self, t: &Track, for_video: Option<String>) -> anyhow::Result<PathBuf> {
-        let (source, s) = self.resolve(&t.id, true, Some(t), false, false).await?;
-        log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
-        let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
-        stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format, None)), s.ranging).await;
-        if let Some(e) = shared.error() {
-            anyhow::bail!("{e}");
-        }
-        let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
+        let (source, s) = self.resolve(&t.id, true, Some(t), true, false).await?;
+        log::info!("download {}: {} bytes from {source:?} ({:?})", t.id, s.size, s.format);
+        let mut hires_info = s.info.clone();
+        let mut duration_ms = s.duration_ms;
+        let mut loudness_db = s.loudness_db;
+        let (audio, format) = if let Some(data) = s.data {
+            match s.format {
+                stream::Format::Pcm { rate, channels } => (
+                    wrap_wav(&data, rate, channels),
+                    stream::Format::File { hint: "wav", mime: Some("audio/wav".to_owned()) },
+                ),
+                other => (data, other),
+            }
+        } else if source == Source::HiRes {
+            match download_hires_bytes(&self.http(), &s.url, &s.user_agent).await {
+                Ok(bytes) => (bytes, s.format),
+                Err(e) => {
+                    log::warn!("hi-res download failed for {}, falling back to YouTube: {e:#}", t.id);
+                    let (fb_src, fb) = self.resolve(&t.id, true, Some(t), false, false).await?;
+                    hires_info = None;
+                    duration_ms = fb.duration_ms;
+                    loudness_db = fb.loudness_db;
+                    let shared = Shared::new(fb.size, fb.duration_ms, fb.loudness_db, fb.format.clone(), None, false);
+                    stream::download(self.http(), fb.url, fb.user_agent, shared.clone(), Some(self.refresher(fb_src, &t.id, fb.format.clone(), None)), fb.ranging).await;
+                    if let Some(err) = shared.error() {
+                        anyhow::bail!("{err}");
+                    }
+                    let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
+                    (bytes, fb.format)
+                }
+            }
+        } else {
+            let shared = Shared::new(s.size, duration_ms, loudness_db, s.format.clone(), hires_info.clone(), false);
+            stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format.clone(), None)), s.ranging).await;
+            if let Some(e) = shared.error() {
+                anyhow::bail!("{e}");
+            }
+            let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
+            (bytes, s.format)
+        };
         let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
             Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
             None => None,
         };
-        let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
-        tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await?
+        let t = t.clone();
+        tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness_db, cover, for_video, &format, hires_info)).await?
     }
 
     /// Find a stream URL, trying the fastest source that can play the song. `best`
@@ -1940,6 +1972,50 @@ pub fn compact(n: u64) -> String {
 // Larger art URL for the background / now-playing view.
 pub fn art_url(t: &Track) -> Option<String> {
     model::pick(&t.thumbs, 120).map(|u| sized(u, 544))
+}
+
+async fn download_hires_bytes(http: &reqwest::Client, url: &str, ua: &str) -> anyhow::Result<Vec<u8>> {
+    let chunk_timeout = std::time::Duration::from_secs(30);
+    let mut resp = tokio::time::timeout(
+        chunk_timeout,
+        http.get(url).header("User-Agent", ua).header("Accept-Encoding", "identity").send(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("hi-res download timed out"))?
+    .and_then(reqwest::Response::error_for_status)
+    .map_err(reqwest::Error::without_url)?;
+    let cap = resp.content_length().filter(|&n| n > 0 && n <= 300 * 1024 * 1024).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(cap);
+    while let Some(chunk) = tokio::time::timeout(chunk_timeout, resp.chunk())
+        .await
+        .map_err(|_| anyhow::anyhow!("hi-res download stalled"))?
+        .map_err(reqwest::Error::without_url)?
+    {
+        out.extend_from_slice(&chunk);
+    }
+    anyhow::ensure!(!out.is_empty(), "hi-res server returned an empty file");
+    Ok(out)
+}
+
+fn wrap_wav(pcm: &[u8], rate: u32, channels: u16) -> Vec<u8> {
+    let data_len = pcm.len().min((u32::MAX - 36) as usize) as u32;
+    let byte_rate = rate.saturating_mul(channels as u32).saturating_mul(2);
+    let block_align = channels.saturating_mul(2);
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&pcm[..data_len as usize]);
+    out
 }
 
 #[cfg(test)]

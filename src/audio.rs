@@ -41,8 +41,6 @@ pub enum AudioCmd {
     /// Play through this device (cpal's id) whenever it's connected; None follows the
     /// system default.
     SetDevice(Option<String>),
-    /// Adjust playback speed multiplier (0.75..=1.5).
-    SetSpeed(f32),
 }
 
 pub const EQ_BANDS: usize = 5;
@@ -101,8 +99,6 @@ pub struct AudioStatus {
     automix: AtomicBool,
     /// Tempo estimate of the playing song in BPM (f32 bits); 0 until one is heard.
     bpm: AtomicU32,
-    /// Playback speed factor (f32 bits; 0 means 1.0×).
-    speed: AtomicU32,
     /// 5-band equalizer state shared lock-free with `Meter`.
     eq_enabled: AtomicBool,
     eq_gains: [AtomicU32; EQ_BANDS],
@@ -128,13 +124,7 @@ impl AudioStatus {
             return Duration::from_millis(pos);
         }
         let age = now_ms().saturating_sub(self.sampled_at.load(Ordering::Relaxed)).min(250);
-        let scaled = (age as f32 * self.speed_factor()).round() as u64;
-        Duration::from_millis(pos + scaled)
-    }
-
-    pub fn speed_factor(&self) -> f32 {
-        let bits = self.speed.load(Ordering::Relaxed);
-        if bits == 0 { 1.0 } else { f32::from_bits(bits).clamp(0.75, 1.5) }
+        Duration::from_millis(pos + age)
     }
 
     pub fn outgoing_position(&self) -> Duration {
@@ -733,12 +723,6 @@ impl AudioHandle {
         self.send(AudioCmd::Volume(v));
     }
 
-    pub fn set_speed(&self, speed: f32) {
-        let s = speed.clamp(0.75, 1.5);
-        self.status.speed.store(s.to_bits(), Ordering::Relaxed);
-        self.send(AudioCmd::SetSpeed(s));
-    }
-
     pub fn set_eq(&self, enabled: bool, gains_db: [f32; EQ_BANDS]) {
         self.status.eq_enabled.store(enabled, Ordering::Relaxed);
         for (i, g) in gains_db.iter().enumerate() {
@@ -1055,7 +1039,6 @@ pub fn spawn(volume: f32, log_volume: bool, device: Option<String>, events: Send
     let status = Arc::new(AudioStatus::default());
     status.volume.store(volume.to_bits(), Ordering::Relaxed);
     status.log_volume.store(log_volume, Ordering::Relaxed);
-    status.speed.store(1.0f32.to_bits(), Ordering::Relaxed);
     let st = status.clone();
     std::thread::Builder::new()
         .name("audio".into())
@@ -1081,10 +1064,8 @@ fn run(
         let _ = events.send(AudioEvent::Error("No audio output device".into()));
         wake();
     }
-    let mut speed = status.speed_factor();
     let mut player = Player::connect_new(&output.mixer);
     player.set_volume(slider_gain(&status, volume));
-    player.set_speed(speed);
     // The playing source's fade-out control (see `Meter`).
     let mut fade_out = Arc::new(AtomicU32::new(0));
     // Songs fading out under the current one (more than one only for a moment).
@@ -1205,7 +1186,6 @@ fn run(
                 if !paused && !player.empty() {
                     fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                     let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                    player.set_speed(speed);
                     fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: None, natural: false });
                 } else {
                     player.clear();
@@ -1268,7 +1248,6 @@ fn run(
                 let left = length.map(|d| d.saturating_sub(offset + player.get_pos()));
                 log::debug!("audio: handing off from generation {current}, {left:?} left");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                player.set_speed(speed);
                 fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), natural: ending_sent });
                 current = 0;
                 status.playing_gen.store(0, Ordering::Relaxed);
@@ -1288,7 +1267,6 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        player.set_speed(speed);
                         fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: None, natural: false });
                     } else {
                         player.clear();
@@ -1382,13 +1360,6 @@ fn run(
                 player.set_volume(v * norm_gain(&status, shared.as_deref()));
                 for f in &fading {
                     f.player.set_volume(v * norm_gain(&status, f.shared.as_deref()));
-                }
-            }
-            Ok(AudioCmd::SetSpeed(sp)) => {
-                speed = sp.clamp(0.75, 1.5);
-                player.set_speed(speed);
-                for f in &fading {
-                    f.player.set_speed(speed);
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}

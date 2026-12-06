@@ -88,18 +88,15 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             } else if let Some(bg) = app.bg.as_ref().filter(|_| art) {
                 let blend = theme::ease_in_out(((now - app.art_changed) / 1.4) as f32);
                 let level = if app.reactive_bg && app.playing() { app.audio.status.level() * b.reactive } else { 0.0 };
-                let blur = app.bg_blur.clamp(0.0, 1.0);
-                let clarity = 0.25 + 0.75 * blur;
                 bg.paint(
                     &painter,
                     rect,
                     Params {
                         time: app.bg_time as f32,
                         blend,
-                        intensity: if b.mode == BgMode::CoverStatic { 0.0 } else { b.intensity * clarity },
+                        intensity: if b.mode == BgMode::CoverStatic { 0.0 } else { b.intensity },
                         saturation: b.saturation,
-                        dim: (b.np_dim + (1.0 - blur) * 0.1).min(0.95),
-                        blur,
+                        dim: b.np_dim,
                         scale: b.scale + level.min(0.5) * 0.12,
                     },
                 );
@@ -466,35 +463,31 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         nerd_stats(app, ui, art, round);
     }
     let cur_pos = app.seek_drag.unwrap_or_else(|| app.audio.status.position_smooth().as_secs_f32()) as f64;
-    let best = app.best_part.as_ref().filter(|(id, _)| app.playing_id() == Some(id.as_str()) || app.current_id() == Some(id.as_str())).and_then(|(_, b)| b.as_ref()).cloned();
-    let show_best = hold.is_none() && best.as_ref().is_some_and(|b| cur_pos < b.end);
+    let best = app.best_part.as_ref().filter(|(id, _)| app.playing_id() == Some(id.as_str()) || app.current_id() == Some(id.as_str())).and_then(|(_, b)| *b);
+    let show_best = hold.is_none() && best.is_some_and(|b| cur_pos < b.end);
     let best_vis = theme::anim_bool(ui.ctx(), "np-best-part-vis", show_best, 0.20);
     if best_vis > 0.001 && best_vis < 0.999 {
         ui.ctx().request_repaint();
     }
-    let best_label_g = widgets::galley(ui, "Best part", theme::semibold(11.5), Color32::WHITE, 110.0);
-    let best_w = best_label_g.size().x + 28.0;
     // Title and artists: 17 semibold over 15 secondary, left-aligned to the art.
     let w = side;
     let x0 = art.left();
     let info_y = art.bottom() + 22.0;
-    // Best part (when visible), star, and ⋯ menu share the information line's right end.
-    let best_pad = if best_vis > 0.01 && best.is_some() { (best_w + 8.0) * best_vis } else { 0.0 };
+    // Best part icon (when visible), star, and ⋯ menu share the information line's right end.
+    let best_pad = if best_vis > 0.01 && best.is_some() { 38.0 * best_vis } else { 0.0 };
     let text_w = (w - 76.0 - best_pad).max(80.0);
     text_at(ui, pos2(x0, info_y), &track.title, theme::semibold(17.0), Color32::WHITE, text_w);
     if best_vis > 0.01
-        && let Some(b) = best.as_ref()
+        && let Some(b) = best
     {
-        let btn_rect = Rect::from_center_size(pos2(art.right() - 74.0 - best_w / 2.0, info_y + 14.0), vec2(best_w, 26.0));
+        let btn_rect = Rect::from_center_size(pos2(art.right() - 92.0, info_y + 14.0), Vec2::splat(30.0));
         let bresp = ui.interact(btn_rect, ui.scope_id().with("np-best-part"), if show_best { Sense::click() } else { Sense::hover() });
         let tip = format!("Play best part ({})", super::fmt_time(b.start as u32));
-        let bresp = named(bresp, "Best part").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let bresp = named(bresp, "Play best part").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
         let bh = theme::anim_bool(ui.ctx(), bresp.id.with("h"), bresp.hovered() && show_best, 0.14);
-        ui.painter().rect_filled(btn_rect, 13.0, theme::glass((0.09 + 0.08 * bh) * best_vis));
-        ui.painter().rect_stroke(btn_rect, 13.0, egui::Stroke::new(1.0, Color32::from_white_alpha(((38.0 + 36.0 * bh) * best_vis) as u8)), egui::StrokeKind::Inside);
+        ui.painter().circle_filled(btn_rect.center(), 15.0, theme::glass((0.09 + 0.08 * bh) * best_vis));
         let ink = theme::with_alpha(Color32::WHITE, (0.86 + 0.14 * bh) * best_vis);
-        super::widgets::icon_at(ui, pos2(btn_rect.left() + 12.0, btn_rect.center().y), icon::SPARKLES, 11.5, ink);
-        ui.painter().galley_with_override_text_color(pos2(btn_rect.left() + 21.0, btn_rect.center().y - best_label_g.size().y / 2.0), best_label_g, ink);
+        best_part_bolt(ui, btn_rect.center(), ink);
         if show_best && bresp.clicked() {
             app.actions.push(Action::Seek(b.start as f32));
             if !app.playing() {
@@ -596,9 +589,6 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let focus = theme::anim_bool(ui.ctx(), "np-seek-h", total > 0.0 && !held && (sresp.hovered() || sresp.dragged()), 0.18);
     let thick = 4.0 + 4.0 * focus;
     let bar = Rect::from_min_max(pos2(x0, hit.center().y - thick / 2.0), pos2(x0 + w, hit.center().y + thick / 2.0));
-    if let Some(b) = best.as_ref().filter(|b| b.points.len() >= 4 && total > 0.0) {
-        paint_heatmap(ui, pos2(x0, bar.top() - 2.0), w, 11.0 + 3.0 * focus, &b.points, (pos / total).clamp(0.0, 1.0), (b.start as f32 / total).clamp(0.0, 1.0), (b.end as f32 / total).clamp(0.0, 1.0), app.accent_color(), focus);
-    }
     ui.painter().rect_filled(bar, thick / 2.0, Color32::from_white_alpha(38));
     // Automix: the handoff window tints to the song's colour with its start ticked, so
     // the blend has a place it visibly begins at.
@@ -961,51 +951,54 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
     for dx in [-6.0, 0.0, 6.0] {
         ui.painter().circle_filled(rect.center() + vec2(dx, 0.0), 1.9, theme::with_alpha(Color32::WHITE, (0.75 + 0.25 * h) * alpha));
     }
+    let screen = ui.ctx().content_rect();
+    let max_h = (screen.height() - 48.0).clamp(220.0, 520.0);
     let mut menu_resp = resp.clone();
-    if rect.top() > 100.0 {
-        menu_resp.rect = menu_resp.rect.translate(vec2(0.0, -70.0));
-    }
+    let anchor_y = rect.top().min((screen.bottom() - max_h - 16.0).max(screen.top() + 12.0));
+    menu_resp.rect = Rect::from_min_size(pos2(rect.left(), anchor_y), rect.size());
     egui::Popup::menu(&menu_resp).frame(theme::popup_frame(ui.style())).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(300.0);
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        ui.add_space(4.0);
-        // Lyrics first: the source, translation and timing are what the menu is for
-        // while the lyrics are up.
-        let liked = app.liked.contains(&track.id);
-        if lyrics {
-            lyric_options(app, ui);
-            menu_divider(ui);
-        }
-        widgets::song_actions(ui, track, liked, None, false, &mut app.actions);
-        menu_divider(ui);
-        let queue = app.np_tab == NpTab::UpNext;
-        if widgets::menu_action(ui, Some(icon::LIST_MUSIC), if queue { "View lyrics" } else { "View queue" }) {
-            app.np_tab = if queue { NpTab::Lyrics } else { NpTab::UpNext };
-        }
-        if widgets::menu_action(ui, Some(icon::RADIO), "Start radio") {
-            app.actions.push(Action::Radio(track.clone()));
-        }
-        let fs_icon = if app.fullscreen { icon::SHRINK } else { icon::EXPAND };
-        let fs_text = if app.fullscreen { "Exit full screen" } else { "Full screen" };
-        if widgets::menu_action(ui, Some(fs_icon), fs_text) {
-            app.set_fullscreen(ui.ctx(), !app.fullscreen);
-        }
-        switch_row(ui, "Show song & artist in full screen", &mut app.fullscreen_show_info);
-        menu_divider(ui);
-        playback_extras_menu(app, ui);
-        // Quality toggle at the bottom: revert when hi-res is playing, upgrade when not.
-        let hires_playing = app.audio_info.as_ref().is_some_and(|(_, i)| i.lossless() || i.atmos);
-        if hires_playing || !app.hires_sources.is_empty() {
-            menu_divider(ui);
-            if hires_playing {
-                if widgets::menu_action(ui, Some(icon::MUSIC), "Revert quality") {
-                    app.actions.push(Action::RevertQuality);
-                }
-            } else if widgets::menu_action(ui, Some(icon::MUSIC), "Upgrade quality") {
-                app.actions.push(Action::UpgradeQuality);
+        egui::ScrollArea::vertical().id_salt("np-options-scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.add_space(4.0);
+            // Lyrics first: the source, translation and timing are what the menu is for
+            // while the lyrics are up.
+            let liked = app.liked.contains(&track.id);
+            if lyrics {
+                lyric_options(app, ui);
+                menu_divider(ui);
             }
-        }
-        ui.add_space(4.0);
+            widgets::song_actions(ui, track, liked, None, false, &mut app.actions);
+            menu_divider(ui);
+            let queue = app.np_tab == NpTab::UpNext;
+            if widgets::menu_action(ui, Some(icon::LIST_MUSIC), if queue { "View lyrics" } else { "View queue" }) {
+                app.np_tab = if queue { NpTab::Lyrics } else { NpTab::UpNext };
+            }
+            if widgets::menu_action(ui, Some(icon::RADIO), "Start radio") {
+                app.actions.push(Action::Radio(track.clone()));
+            }
+            let fs_icon = if app.fullscreen { icon::SHRINK } else { icon::EXPAND };
+            let fs_text = if app.fullscreen { "Exit full screen" } else { "Full screen" };
+            if widgets::menu_action(ui, Some(fs_icon), fs_text) {
+                app.set_fullscreen(ui.ctx(), !app.fullscreen);
+            }
+            switch_row(ui, "Show song & artist in full screen", &mut app.fullscreen_show_info);
+            menu_divider(ui);
+            playback_extras_menu(app, ui);
+            // Quality toggle at the bottom: revert when hi-res is playing, upgrade when not.
+            let hires_playing = app.audio_info.as_ref().is_some_and(|(_, i)| i.lossless() || i.atmos);
+            if hires_playing || !app.hires_sources.is_empty() {
+                menu_divider(ui);
+                if hires_playing {
+                    if widgets::menu_action(ui, Some(icon::MUSIC), "Revert quality") {
+                        app.actions.push(Action::RevertQuality);
+                    }
+                } else if widgets::menu_action(ui, Some(icon::MUSIC), "Upgrade quality") {
+                    app.actions.push(Action::UpgradeQuality);
+                }
+            }
+            ui.add_space(4.0);
+        });
     });
 }
 
@@ -1092,47 +1085,25 @@ fn menu_divider(ui: &mut Ui) {
     ui.add_space(5.0);
 }
 
-fn paint_heatmap(ui: &Ui, baseline_left: egui::Pos2, width: f32, max_h: f32, pts: &[f32], played: f32, peak_s: f32, peak_e: f32, accent: Color32, focus: f32) {
-    let bars = 56usize;
-    let step = width / bars as f32;
-    let bar_w = (step - 1.2).max(1.0);
-    for i in 0..bars {
-        let t = (i as f32 + 0.5) / bars as f32;
-        let idx_f = t * (pts.len() - 1) as f32;
-        let i0 = (idx_f.floor() as usize).min(pts.len() - 1);
-        let i1 = (i0 + 1).min(pts.len() - 1);
-        let v = pts[i0] + (pts[i1] - pts[i0]) * (idx_f - i0 as f32);
-        let h = (1.5 + v * max_h).min(max_h);
-        let x = baseline_left.x + i as f32 * step;
-        let r = Rect::from_min_max(pos2(x, baseline_left.y - h), pos2(x + bar_w, baseline_left.y));
-        let in_peak = t >= peak_s && t <= peak_e;
-        let alpha = if in_peak { 0.34 + 0.22 * focus } else if t <= played { 0.24 + 0.16 * focus } else { 0.12 + 0.12 * focus };
-        let c = if in_peak { theme::with_alpha(accent, alpha) } else { theme::with_alpha(Color32::WHITE, alpha) };
-        ui.painter().rect_filled(r, 1.0, c);
-    }
+/// Lightning bolt icon for jumping directly to the track's most-replayed peak.
+fn best_part_bolt(ui: &Ui, c: egui::Pos2, color: Color32) {
+    let top = egui::Shape::convex_polygon(
+        vec![pos2(c.x + 1.6, c.y - 7.0), pos2(c.x - 4.8, c.y + 0.9), pos2(c.x + 0.6, c.y + 0.9)],
+        color,
+        egui::Stroke::NONE,
+    );
+    let bot = egui::Shape::convex_polygon(
+        vec![pos2(c.x - 1.6, c.y + 7.0), pos2(c.x + 4.8, c.y - 0.9), pos2(c.x - 0.6, c.y - 0.9)],
+        color,
+        egui::Stroke::NONE,
+    );
+    ui.painter().add(top);
+    ui.painter().add(bot);
 }
 
-/// Playback speed + Sleep timer quick rows shared by Now Playing ⋯ and the player bar ⋯ menu.
+/// Sleep timer quick row shared by Now Playing ⋯ and the player bar ⋯ menu.
 pub(super) fn playback_extras_menu(app: &mut App, ui: &mut Ui) {
     let now = ui.input(|i| i.time);
-    // Playback speed pills: 0.75× .. 1.5×
-    let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    ui.painter().text(pos2(sr.left() + 12.0, sr.center().y), egui::Align2::LEFT_CENTER, "Speed", theme::regular(13.5), theme::text());
-    let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(sr.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    sub.spacing_mut().item_spacing.x = 4.0;
-    for &sp in [1.5f32, 1.25, 1.0, 0.75].iter() {
-        let on = (app.playback_speed - sp).abs() < 0.02;
-        let label = if (sp - 1.0).abs() < 0.01 { "1×".to_owned() } else { format!("{sp}×") };
-        let (pr, presp) = sub.allocate_exact_size(vec2(34.0, 24.0), Sense::click());
-        let presp = named(presp, &format!("Speed {label}")).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(sub.ctx(), presp.id.with("h"), presp.hovered(), 0.12);
-        sub.painter().rect_filled(pr, 6.0, if on { app.accent_color() } else { theme::glass(0.08 + 0.08 * h) });
-        sub.painter().text(pr.center(), egui::Align2::CENTER_CENTER, &label, theme::semibold(11.0), Color32::WHITE);
-        if presp.clicked() {
-            app.set_playback_speed(sp);
-        }
-    }
-    // Sleep timer expandable row
     let timer_key = egui::Id::new("np-sleep-timer-open");
     let mut timer_open = ui.ctx().data(|d| d.get_temp::<bool>(timer_key)).unwrap_or(false);
     let active = app.sleep_timer_label(now);
@@ -1140,20 +1111,40 @@ pub(super) fn playback_extras_menu(app: &mut App, ui: &mut Ui) {
         Some(t) => format!("Sleep timer · {t}"),
         None => "Sleep timer".to_owned(),
     };
-    let (tr, tresp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-    let tresp = named(tresp, &label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (tr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let mut cancel_clicked = false;
+    let right_reserved = if active.is_some() { 54.0 } else { 28.0 };
+    let row_hit = Rect::from_min_max(tr.min, pos2(tr.right() - right_reserved, tr.bottom()));
+    let tresp = named(ui.interact(row_hit, ui.scope_id().with("sleep-row"), Sense::click()), &label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let th = theme::anim_bool(ui.ctx(), tresp.id.with("h"), tresp.hovered(), 0.12);
     if th > 0.0 {
         ui.painter().rect_filled(tr, 8.0, theme::glass(0.08 * th));
     }
     widgets::icon_at(ui, pos2(tr.left() + 18.0, tr.center().y), icon::HISTORY, 15.0, if active.is_some() { app.accent_color() } else { theme::text_dim() });
-    text_at(ui, pos2(tr.left() + 34.0, tr.center().y - 8.0), &label, theme::regular(13.5), if active.is_some() { app.accent_color() } else { theme::text() }, tr.width() - 60.0);
+    text_at(ui, pos2(tr.left() + 34.0, tr.center().y - 8.0), &label, theme::regular(13.5), if active.is_some() { app.accent_color() } else { theme::text() }, tr.width() - right_reserved - 38.0);
+    if active.is_some() {
+        let xr_rect = Rect::from_center_size(pos2(tr.right() - 40.0, tr.center().y), Vec2::splat(24.0));
+        let xr = named(ui.interact(xr_rect, ui.scope_id().with("sleep-clear"), Sense::click()), "Remove sleep timer")
+            .on_hover_text("Turn off sleep timer")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let xh = theme::anim_bool(ui.ctx(), xr.id.with("h"), xr.hovered(), 0.12);
+        if xh > 0.0 {
+            ui.painter().circle_filled(xr_rect.center(), 11.0, theme::glass(0.14 * xh));
+        }
+        widgets::icon_at(ui, xr_rect.center(), icon::X, 13.0, if xh > 0.2 { theme::text() } else { theme::text_dim() });
+        if xr.clicked() {
+            cancel_clicked = true;
+        }
+    }
     widgets::icon_at(ui, pos2(tr.right() - 16.0, tr.center().y), if timer_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 13.0, theme::text_dim());
-    if tresp.clicked() {
+    if tresp.clicked() && !cancel_clicked {
         timer_open = !timer_open;
         ui.ctx().data_mut(|d| d.insert_temp(timer_key, timer_open));
     }
-    if timer_open {
+    if cancel_clicked {
+        app.cancel_sleep_timer();
+        ui.ctx().data_mut(|d| d.insert_temp(timer_key, false));
+    } else if timer_open {
         let mut pick_mins = None;
         let mut pick_end = false;
         let mut cancel = false;

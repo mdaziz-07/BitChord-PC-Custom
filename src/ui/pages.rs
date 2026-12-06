@@ -384,30 +384,27 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
 // ------------------------------------------------------------------ home
 
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
-    let mut refresh_params: Option<Option<String>> = None;
     page_title(ui, "Home");
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
         placeholder(app, ui, now, 3, CARD);
         return;
     }
-    ui.add_space(6.0);
-    egui::ScrollArea::horizontal().id_salt("home-chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let refresh_label = if app.home_loading { "Refreshing…" } else { "Refresh" };
-            if chip(ui, refresh_label, false).clicked() && !app.home_loading {
-                refresh_params = Some(None);
-            }
-            if let Some(h) = &app.home {
+    if let Some(h) = &app.home
+        && !h.chips.is_empty()
+    {
+        ui.add_space(6.0);
+        egui::ScrollArea::horizontal().id_salt("home-chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 for c in &h.chips {
                     if chip(ui, &c.title, c.selected).clicked() {
                         app.actions.push(Action::HomeChip(c.params.clone()));
                     }
                 }
-            }
+            });
         });
-    });
+    }
     let rows = Rows::new(app, now);
     let Some(h) = &app.home else { return };
     if h.shelves.is_empty() {
@@ -447,9 +444,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
         }
-    }
-    if let Some(params) = refresh_params {
-        app.actions.push(Action::HomeChip(params));
     }
     let loading_more = h.loading_more.is_some();
     if let Some(seed) = more_picks
@@ -1550,19 +1544,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Playback speed", Some("Adjust tempo from 0.75× to 1.50× without stopping playback."), |ui| {
-            let mut sp = app.playback_speed;
-            if f32_slider(ui, &mut sp, 0.75..=1.50, 0.05, |v| format!("{v:.2}×"), "0.75×", "1.5×", "Playback speed").changed() {
-                app.set_playback_speed(sp);
-            }
-            if (app.playback_speed - 1.0).abs() >= 0.02 {
-                ui.add_space(6.0);
-                if pill(ui, "1.0×", None, false).clicked() {
-                    app.set_playback_speed(1.0);
-                }
-            }
-        });
-        divider(ui);
         let now = ui.input(|i| i.time);
         let timer_desc = match app.sleep_timer_label(now) {
             Some(rem) => format!("Active sleep timer ({rem}) fades out over the final 10 seconds before pausing."),
@@ -1934,10 +1915,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Animated background", Some("The album art slowly drifts behind everything."), |ui| {
             toggle(ui, &mut app.anim_bg, "Animated background");
-        });
-        divider(ui);
-        setting_row(ui, "Background blur", Some("Adjust backdrop blur intensity. Lower values reveal more of the cover artwork."), |ui| {
-            f32_slider(ui, &mut app.bg_blur, 0.0..=1.0, 0.02, |v| format!("{:.0}%", v * 100.0), "Sharp", "Soft", "Background blur");
         });
         divider(ui);
         setting_row(ui, "Pulse with the music", Some("The background swells with the beat."), |ui| {

@@ -380,11 +380,6 @@ impl App {
         self.apply_eq();
     }
 
-    pub(crate) fn set_playback_speed(&mut self, speed: f32) {
-        self.playback_speed = speed.clamp(0.75, 1.5);
-        self.audio.set_speed(self.playback_speed);
-    }
-
     pub(crate) fn set_sleep_minutes(&mut self, mins: u32, now: f64) {
         self.audio.send(AudioCmd::Volume(self.audio.volume()));
         self.sleep_timer = super::SleepTimer::Countdown { end_at: now + mins as f64 * 60.0 };

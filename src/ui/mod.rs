@@ -438,8 +438,6 @@ pub struct App {
     appearance: theme::Appearance,
     anim_bg: bool,
     reactive_bg: bool,
-    /// Backdrop blur strength (0.0 = crisp cover look, 1.0 = heavy ambient blur).
-    bg_blur: f32,
     /// Apple's moving album art. Off unless asked for: a sleeve needs a decoder, a
     /// frame and a texture each, and they add up while the music plays.
     animated_artwork: bool,
@@ -453,7 +451,6 @@ pub struct App {
     eq_enabled: bool,
     eq_preset: String,
     eq_gains: [f32; crate::audio::EQ_BANDS],
-    playback_speed: f32,
     pub(super) sleep_timer: SleepTimer,
     /// The next song starts because this one is ending: crossfade into it.
     handoff: bool,
@@ -808,7 +805,6 @@ impl App {
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
             anim_bg: get("anim_bg").is_none_or(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
-            bg_blur: get("bg_blur").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.35).clamp(0.0, 1.0),
             animated_artwork: get("animated_artwork").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
@@ -820,7 +816,6 @@ impl App {
             eq_enabled: get("eq_enabled").is_some_and(|v| v == "1"),
             eq_preset: get("eq_preset").unwrap_or_else(|| "Flat".to_owned()),
             eq_gains: parse_eq_gains(get("eq_gains").as_deref()),
-            playback_speed: get("playback_speed").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.75, 1.5),
             sleep_timer: SleepTimer::Off,
             segments: None,
             segment_skipped: f64::NEG_INFINITY,
@@ -928,7 +923,6 @@ impl App {
         jam::dev_hooks(&mut app);
         app.audio.set_normalize(app.normalize);
         app.apply_eq();
-        app.audio.set_speed(app.playback_speed);
         app.set_crossfade();
         app
     }
@@ -1618,7 +1612,6 @@ impl eframe::App for App {
         }
         storage.set_string("anim_bg", b(self.anim_bg));
         storage.set_string("reactive_bg", b(self.reactive_bg));
-        storage.set_string("bg_blur", format!("{:.3}", self.bg_blur));
         storage.set_string("animated_artwork", b(self.animated_artwork));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
@@ -1632,7 +1625,6 @@ impl eframe::App for App {
         storage.set_string("eq_enabled", b(self.eq_enabled));
         storage.set_string("eq_preset", self.eq_preset.clone());
         storage.set_string("eq_gains", self.eq_gains.map(|v| format!("{v:.2}")).join(","));
-        storage.set_string("playback_speed", format!("{:.2}", self.playback_speed));
         storage.set_string("show_roman", b(self.show_roman));
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("fullscreen_show_info", b(self.fullscreen_show_info));

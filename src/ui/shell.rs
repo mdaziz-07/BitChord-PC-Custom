@@ -87,18 +87,15 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
         }
         let level = if app.reactive_bg && app.playing() { app.audio.status.level() * b.reactive } else { 0.0 };
         let still = mode == BgMode::CoverStatic;
-        let blur = app.bg_blur.clamp(0.0, 1.0);
-        let clarity = 0.25 + 0.75 * blur;
         bg.paint(
             &painter,
             screen,
             Params {
                 time: app.bg_time as f32,
                 blend,
-                intensity: if still { 0.0 } else { b.intensity * 0.9 * clarity },
+                intensity: if still { 0.0 } else { b.intensity * 0.9 },
                 saturation: b.saturation * 0.9,
-                dim: (dim + if light { 0.0 } else { (1.0 - blur) * 0.08 }).min(1.0),
-                blur,
+                dim,
                 scale: (b.scale - 0.08).max(1.0) + if still { 0.0 } else { level.min(0.5) * 0.08 },
             },
         );
@@ -179,6 +176,35 @@ fn history_button(ui: &mut Ui, at: Pos2, glyph: char, name: &str) -> bool {
     resp.clicked()
 }
 
+fn refresh_button(ui: &mut Ui, at: Pos2, loading: bool) -> bool {
+    let rect = Rect::from_center_size(at, Vec2::splat(22.0));
+    let resp = named(ui.interact(rect, ui.id().with("Refresh Home"), Sense::click()), "Refresh Home")
+        .on_hover_text("Refresh Home")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    if h > 0.0 {
+        ui.painter().circle_filled(rect.center(), 11.0, theme::glass(0.10 * h));
+    }
+    let col = theme::lerp_color(theme::text_dim(), theme::text(), if loading { 0.85 } else { h });
+    let c = rect.center();
+    let r = 5.4;
+    let steps = 14;
+    let a0 = -0.35f32;
+    let a1 = std::f32::consts::PI * 1.45;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pos2(c.x + r * a.cos(), c.y + r * a.sin())
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.55, col)));
+    // Arrowhead at the leading clockwise tip (`a0`).
+    let tip = pos2(c.x + r * a0.cos(), c.y + r * a0.sin());
+    ui.painter().line_segment([tip, tip + vec2(-4.2, -0.4)], egui::Stroke::new(1.55, col));
+    ui.painter().line_segment([tip, tip + vec2(0.3, -4.2)], egui::Stroke::new(1.55, col));
+    resp.clicked()
+}
+
 /// One layout for both states, so collapsing animates: the panel narrows while icons
 /// and covers keep their column (24 pt from the left) and the labels fade and clip.
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
@@ -204,15 +230,20 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if resp.clicked() && !collapsed {
             app.actions.push(Action::Go(Page::Home));
         }
-        // Expanded the pair sits flush right on the logo's line; on the rail it slides
-        // to the icon column and down onto its own line below the logo.
-        let (x0, x1) = (hr.right() - 48.0, hr.left());
+        // Expanded the trio (Refresh Home, Back, Forward) sits flush right on the logo's
+        // line; on the rail it slides below the logo.
+        let (x0, x1) = (hr.right() - 74.0, hr.left() - 2.0);
         let x = x0 + (x1 - x0) * t;
+        let step = 26.0 - 8.0 * t;
         let yc = hr.top() + 16.0 + 31.0 * t;
-        if history_button(ui, pos2(x + 11.0, yc), icon::CHEVRON_LEFT, "Back") {
+        if refresh_button(ui, pos2(x + 11.0, yc), app.home_loading) && !app.home_loading {
+            app.actions.push(Action::HomeChip(None));
+            app.actions.push(Action::Go(Page::Home));
+        }
+        if history_button(ui, pos2(x + 11.0 + step, yc), icon::CHEVRON_LEFT, "Back") {
             app.nav_back();
         }
-        if history_button(ui, pos2(x + 37.0, yc), icon::CHEVRON_RIGHT, "Forward") {
+        if history_button(ui, pos2(x + 11.0 + 2.0 * step, yc), icon::CHEVRON_RIGHT, "Forward") {
             app.nav_forward();
         }
     }
@@ -1182,6 +1213,13 @@ pub fn home_lyrics_drawer(app: &mut App, ui: &mut Ui, now: f64) {
     super::nowplaying::lyrics_panel(app, &mut child, rect, now, false);
 }
 
+#[derive(Clone, Copy)]
+struct QueueDrag {
+    from: usize,
+    target: usize,
+    grab_y: f32,
+}
+
 /// Current track plus everything after it. Shared by the drawer and now playing.
 pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
     let rows = super::pages::Rows::new(app, ui.input(|i| i.time));
@@ -1193,11 +1231,51 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         let start = app.queue.index.unwrap_or(0);
         ui.checkbox(&mut app.autoplay, egui::RichText::new("Autoplay similar songs").color(theme::text_dim())).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.add_space(6.0);
-        let (queue, liked, acts, has_current) = (&app.queue.tracks, &app.liked, &mut app.actions, app.queue.index.is_some());
-        widgets::visible_rows(ui, queue.len() - start, |ui, k| {
+        let list_top = ui.cursor().top();
+        let list_left = ui.cursor().left();
+        let list_w = ui.available_width();
+        let stride = widgets::ROW_H + ui.spacing().item_spacing.y;
+        let has_current = app.queue.index.is_some();
+        let first_upcoming = start + usize::from(has_current);
+        let n_rows = app.queue.tracks.len() - start;
+
+        let drag_key = egui::Id::new(("queue-smooth-drag", salt));
+        let gen_key = egui::Id::new(("queue-slide-gen", salt));
+        let mut drop_gen: u64 = ui.ctx().data(|d| d.get_temp(gen_key)).unwrap_or(0);
+        let mut drag: Option<QueueDrag> = ui.ctx().data(|d| d.get_temp(drag_key));
+        let start_key = egui::Id::new("queue-drag-start");
+        if drag.is_none()
+            && let Some((from, row_top)) = ui.ctx().data(|d| d.get_temp::<(usize, f32)>(start_key))
+            && from >= first_upcoming
+            && from < app.queue.tracks.len()
+        {
+            ui.ctx().data_mut(|d| d.remove_temp::<(usize, f32)>(start_key));
+            let py = ui.input(|i| i.pointer.interact_pos()).map_or(row_top + widgets::ROW_H * 0.5, |p| p.y);
+            drag = Some(QueueDrag { from, target: from, grab_y: (py - row_top).clamp(0.0, widgets::ROW_H) });
+            ui.ctx().data_mut(|d| d.insert_temp(drag_key, drag.unwrap()));
+        }
+
+        let mut floating_top = 0.0f32;
+        if let Some(d) = &mut drag {
+            if d.from >= first_upcoming && d.from < app.queue.tracks.len() {
+                let min_top = list_top + usize::from(has_current) as f32 * stride;
+                let max_top = list_top + (n_rows.saturating_sub(1)) as f32 * stride;
+                let py = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).map_or(min_top + d.grab_y, |p| p.y);
+                floating_top = (py - d.grab_y).clamp(min_top, max_top.max(min_top));
+                let k_target = ((floating_top + stride * 0.5 - list_top) / stride).floor().clamp(usize::from(has_current) as f32, (n_rows.saturating_sub(1)) as f32) as usize;
+                d.target = (start + k_target).clamp(first_upcoming, app.queue.tracks.len() - 1);
+                ui.ctx().data_mut(|mem| mem.insert_temp(drag_key, *d));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            } else {
+                drag = None;
+                ui.ctx().data_mut(|mem| mem.remove_temp::<QueueDrag>(drag_key));
+            }
+        }
+
+        let (queue, liked, acts) = (&app.queue.tracks, &app.liked, &mut app.actions);
+        widgets::visible_rows(ui, n_rows, |ui, k| {
             let i = start + k;
             let t = &queue[i];
-            // The first row is the current song.
             let current = k == 0 && has_current;
             let o = widgets::RowOpts {
                 current,
@@ -1205,14 +1283,61 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 queue_move: (!current && queue.len() > 1).then(|| (i, k > 1, i + 1 < queue.len())),
                 ..rows.opts(liked, t, None, false)
             };
-            let resp = widgets::track_row(ui, t, &o, acts);
-            if resp.clicked() {
-                // The playing row pauses/resumes instead of doing nothing.
-                acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
+            if let Some(d) = drag {
+                let (slot, base) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::ROW_H), Sense::hover());
+                if i == d.from {
+                    let target_slot_y = list_top + (d.target - start) as f32 * stride;
+                    let ph = Rect::from_min_size(pos2(slot.left(), target_slot_y), vec2(slot.width(), widgets::ROW_H));
+                    ui.painter().rect_stroke(ph.shrink(1.0), 8.0, egui::Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
+                    return;
+                }
+                let shift_slots = if d.from < d.target && i > d.from && i <= d.target {
+                    -1.0
+                } else if d.target < d.from && i >= d.target && i < d.from {
+                    1.0
+                } else {
+                    0.0
+                };
+                let anim_id = egui::Id::new(("queue-slide", salt, drop_gen, i));
+                let dy = ui.ctx().animate_value_with_time(anim_id, shift_slots * stride, 0.14);
+                if (dy - shift_slots * stride).abs() > 0.3 {
+                    ui.ctx().request_repaint();
+                }
+                let r = slot.translate(vec2(0.0, dy));
+                let resp = widgets::track_row_in(ui, r, base.id, false, t, &o, acts);
+                if resp.clicked() {
+                    acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
+                }
+            } else {
+                let resp = widgets::track_row(ui, t, &o, acts);
+                if resp.clicked() {
+                    acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
+                }
             }
         });
-        if ui.input(|i| i.pointer.any_released()) {
-            ui.ctx().data_mut(|d| d.remove_temp::<usize>(egui::Id::new("queue-drag-idx")));
+
+        if let Some(d) = drag {
+            let t = &queue[d.from];
+            let o = widgets::RowOpts {
+                current: false,
+                queue_remove: Some(d.from),
+                queue_move: Some((d.from, d.from > first_upcoming, d.from + 1 < queue.len())),
+                ..rows.opts(liked, t, None, false)
+            };
+            let fr = Rect::from_min_size(pos2(list_left, floating_top), vec2(list_w, widgets::ROW_H));
+            widgets::track_row_in(ui, fr, egui::Id::new(("queue-floating", salt, d.from)), true, t, &o, acts);
+            ui.ctx().request_repaint();
+            if ui.input(|i| !i.pointer.any_down() || i.pointer.any_released()) {
+                if d.target != d.from {
+                    acts.push(Action::QueueMoveTo(d.from, d.target));
+                }
+                drop_gen = drop_gen.wrapping_add(1);
+                ui.ctx().data_mut(|mem| {
+                    mem.insert_temp(gen_key, drop_gen);
+                    mem.remove_temp::<QueueDrag>(drag_key);
+                    mem.remove_temp::<(usize, f32)>(start_key);
+                });
+            }
         }
     });
 }
