@@ -1304,12 +1304,12 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                     ui.ctx().request_repaint();
                 }
                 let r = slot.translate(vec2(0.0, dy));
-                let resp = widgets::track_row_in(ui, r, base.id, false, t, &o, acts);
+                let resp = widgets::track_row_in(ui, r, base.id, false, t, &o, &mut *acts);
                 if resp.clicked() {
                     acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
                 }
             } else {
-                let resp = widgets::track_row(ui, t, &o, acts);
+                let resp = widgets::track_row(ui, t, &o, &mut *acts);
                 if resp.clicked() {
                     acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
                 }

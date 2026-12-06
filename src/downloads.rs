@@ -186,7 +186,7 @@ fn detect_ext(audio: &[u8], format: &Format) -> &'static str {
         return "mp3";
     }
     match format {
-        Format::File { hint, .. } => hint,
+        Format::File { hint, .. } => *hint,
         Format::Aac => "m4a",
         Format::Opus => "webm",
         Format::Pcm { .. } => "wav",
