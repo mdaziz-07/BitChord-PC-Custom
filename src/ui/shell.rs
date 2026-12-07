@@ -575,11 +575,11 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Downloading ({count})")).font(theme::semibold(13.5)).color(theme::text()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let link = named(
-                                ui.add(egui::Button::new(egui::RichText::new("View all").font(theme::semibold(12.0)).color(accent)).frame(false)),
-                                "Open Downloads",
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let g = widgets::galley(ui, "View all", theme::semibold(12.0), accent, 80.0);
+                            let (lr, link) = ui.allocate_exact_size(g.size() + vec2(6.0, 4.0), Sense::click());
+                            let link = named(link, "Open Downloads").on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let lh = theme::anim_bool(ui.ctx(), link.id.with("h"), link.hovered(), 0.12);
+                            ui.painter().galley(lr.center() - g.size() / 2.0, g, theme::lerp_color(accent, Color32::WHITE, 0.25 * lh));
                             if link.clicked() {
                                 go_downloads = true;
                                 ui.close();
