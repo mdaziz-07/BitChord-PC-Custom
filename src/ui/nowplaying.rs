@@ -146,12 +146,15 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             if icon_button(ui, icon::EXPAND, 20.0, "Full screen (F)", false).clicked() {
                 app.set_fullscreen(ui.ctx(), true);
             }
+            ui.add_space(8.0);
+            sound_pill(app, ui, now);
             // Its actions (like, download, share…) are for what's heard: a song version
             // standing in for the music video. It lives beside the star under the cover;
             // only when the cover column is hidden (a narrow window showing lyrics) does
             // it stay up here.
             let cover_hidden = (narrow || cs.layout == Layout::LyricsOnly) && shown_tab != NpTab::Art;
             if cover_hidden {
+                ui.add_space(8.0);
                 let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                 options_menu(app, ui, r, &heard, shown_tab == NpTab::Lyrics && !no_lyrics, 1.0);
             }
@@ -465,7 +468,12 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let cur_pos = app.seek_drag.unwrap_or_else(|| app.audio.status.position_smooth().as_secs_f32()) as f64;
     let best = app.best_part.as_ref().filter(|(id, _)| app.playing_id() == Some(id.as_str()) || app.current_id() == Some(id.as_str())).and_then(|(_, b)| *b);
     let show_best = hold.is_none() && best.is_some_and(|b| cur_pos < b.end);
-    let best_vis = theme::anim_bool(ui.ctx(), "np-best-part-vis", show_best, 0.20);
+    let best_vis = if show_best {
+        theme::anim_bool(ui.ctx(), "np-best-part-vis", true, 0.20)
+    } else {
+        theme::anim_bool(ui.ctx(), "np-best-part-vis", false, 0.08);
+        0.0
+    };
     if best_vis > 0.001 && best_vis < 0.999 {
         ui.ctx().request_repaint();
     }
@@ -474,21 +482,22 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let x0 = art.left();
     let info_y = art.bottom() + 22.0;
     // Best part icon (when visible), star, and ⋯ menu share the information line's right end.
-    let best_pad = if best_vis > 0.01 && best.is_some() { 38.0 * best_vis } else { 0.0 };
+    let best_pad = if show_best && best.is_some() { 38.0 * best_vis } else { 0.0 };
     let text_w = (w - 76.0 - best_pad).max(80.0);
     text_at(ui, pos2(x0, info_y), &track.title, theme::semibold(17.0), Color32::WHITE, text_w);
-    if best_vis > 0.01
+    if show_best
+        && best_vis > 0.01
         && let Some(b) = best
     {
         let btn_rect = Rect::from_center_size(pos2(art.right() - 92.0, info_y + 14.0), Vec2::splat(30.0));
-        let bresp = ui.interact(btn_rect, ui.scope_id().with("np-best-part"), if show_best { Sense::click() } else { Sense::hover() });
+        let bresp = ui.interact(btn_rect, ui.scope_id().with("np-best-part"), Sense::click());
         let tip = format!("Play best part ({})", super::fmt_time(b.start as u32));
         let bresp = named(bresp, "Play best part").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let bh = theme::anim_bool(ui.ctx(), bresp.id.with("h"), bresp.hovered() && show_best, 0.14);
+        let bh = theme::anim_bool(ui.ctx(), bresp.id.with("h"), bresp.hovered(), 0.14);
         ui.painter().circle_filled(btn_rect.center(), 15.0, theme::glass((0.09 + 0.08 * bh) * best_vis));
         let ink = theme::with_alpha(Color32::WHITE, (0.86 + 0.14 * bh) * best_vis);
-        best_part_bolt(ui, btn_rect.center(), ink);
-        if show_best && bresp.clicked() {
+        super::widgets::icon_at(ui, btn_rect.center(), icon::CROWN, 15.0, ink);
+        if bresp.clicked() {
             app.actions.push(Action::Seek(b.start as f32));
             if !app.playing() {
                 app.toggle();
@@ -1085,20 +1094,60 @@ fn menu_divider(ui: &mut Ui) {
     ui.add_space(5.0);
 }
 
-/// Lightning bolt icon for jumping directly to the track's most-replayed peak.
-fn best_part_bolt(ui: &Ui, c: egui::Pos2, color: Color32) {
-    let top = egui::Shape::convex_polygon(
-        vec![pos2(c.x + 1.6, c.y - 7.0), pos2(c.x - 4.8, c.y + 0.9), pos2(c.x + 0.6, c.y + 0.9)],
-        color,
-        egui::Stroke::NONE,
-    );
-    let bot = egui::Shape::convex_polygon(
-        vec![pos2(c.x - 1.6, c.y + 7.0), pos2(c.x + 4.8, c.y - 0.9), pos2(c.x - 0.6, c.y - 0.9)],
-        color,
-        egui::Stroke::NONE,
-    );
-    ui.painter().add(top);
-    ui.painter().add(bot);
+/// Compact glass sound pill in the Now Playing header (left of Full screen).
+fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
+    let vol = app.audio.volume();
+    let (pill, _) = ui.allocate_exact_size(vec2(148.0, 30.0), Sense::hover());
+    let hovered = ui.rect_contains_pointer(pill);
+    let h = theme::anim_bool(ui.ctx(), "np-header-sound-h", hovered, 0.14);
+    let r = pill.height() / 2.0;
+    ui.painter().rect_filled(pill, r, theme::glass(0.08 + 0.06 * h));
+    ui.painter().rect_stroke(pill, r, egui::Stroke::new(1.0, theme::glass(0.14 + 0.08 * h)), egui::StrokeKind::Inside);
+
+    let step = glyphs::volume_step(vol);
+    let mute_rect = Rect::from_center_size(pos2(pill.left() + 17.0, pill.center().y), Vec2::splat(26.0));
+    let mresp = named(ui.interact(mute_rect, ui.scope_id().with("np-sound-mute"), Sense::click()), "Mute")
+        .on_hover_text(format!("Volume {}%", (vol * 100.0).round()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    glyphs::draw(ui, mute_rect.center(), 15.0, glyphs::VOLUME[step], theme::lerp_color(theme::text_dim(), Color32::WHITE, h));
+    if mresp.clicked() {
+        super::shell::toggle_mute(app, ui.ctx());
+        app.last_vol = app.audio.volume();
+    }
+
+    let track_r = Rect::from_min_max(pos2(mute_rect.right() + 4.0, pill.center().y - 2.0), pos2(pill.right() - 36.0, pill.center().y + 2.0));
+    let hit = track_r.expand2(vec2(4.0, 10.0));
+    let sresp = ui.interact(hit, ui.scope_id().with("np-sound-slider"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    sresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
+    ui.painter().rect_filled(track_r, 2.0, theme::glass(0.18));
+    let anim_vol = if sresp.dragged() {
+        vol
+    } else {
+        ui.ctx().animate_value_with_time(ui.scope_id().with("np-header-anim-vol"), vol, 0.15).clamp(0.0, 1.0)
+    };
+    if (anim_vol - vol).abs() > 0.002 {
+        ui.ctx().request_repaint();
+    }
+    let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * anim_vol, track_r.height()));
+    ui.painter().rect_filled(fill, 2.0, app.accent_color());
+    ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 4.5 + 1.0 * h, Color32::WHITE);
+    if let Some(p) = sresp.interact_pointer_pos()
+        && (sresp.dragged() || sresp.clicked())
+    {
+        let new_v = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
+        app.audio.set_volume(new_v);
+        app.last_vol = new_v;
+    }
+    if hovered {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            let new_v = (vol + scroll / 600.0).clamp(0.0, 1.0);
+            app.audio.set_volume(new_v);
+            app.last_vol = new_v;
+        }
+    }
+    let pct = format!("{:.0}%", (vol * 100.0).round());
+    ui.painter().text(pos2(pill.right() - 18.0, pill.center().y), egui::Align2::CENTER_CENTER, pct, theme::semibold(11.0), theme::text_dim());
 }
 
 /// Sleep timer quick row shared by Now Playing ⋯ and the player bar ⋯ menu.

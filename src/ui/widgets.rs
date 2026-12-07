@@ -237,7 +237,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
     use crate::preset::ChipStyle;
     let style = crate::preset::active().app.chip;
-    let radius = (crate::preset::active().chrome.radius * 0.55).clamp(4.0, 17.0);
+    let radius = rect.height() / 2.0;
     let (on_fill, on_fg) = match style {
         ChipStyle::Accent => {
             let a = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);

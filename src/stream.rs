@@ -194,6 +194,13 @@ impl Shared {
         self.inner.lock().unwrap().blocks.iter().all(Option::is_some)
     }
 
+    /// Bytes downloaded so far and total size.
+    pub fn progress(&self) -> (u64, u64) {
+        let inner = self.inner.lock().unwrap();
+        let done = (inner.fetched as u64 * BLOCK).min(self.total);
+        (done, self.total)
+    }
+
     /// Wait until the download stops, however it ends.
     pub async fn finished(&self) {
         let _ = self.done.subscribe().wait_for(|d| *d).await;

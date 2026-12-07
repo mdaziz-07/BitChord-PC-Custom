@@ -397,7 +397,12 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         egui::ScrollArea::horizontal().id_salt("home-chips").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                for c in &h.chips {
+                for c in h.chips.iter().filter(|c| !c.title.eq_ignore_ascii_case("Podcasts") && !c.title.eq_ignore_ascii_case("Podcast")) {
+                    if chip(ui, &c.title, c.selected).clicked() {
+                        app.actions.push(Action::HomeChip(c.params.clone()));
+                    }
+                }
+                for c in h.chips.iter().filter(|c| c.title.eq_ignore_ascii_case("Podcasts") || c.title.eq_ignore_ascii_case("Podcast")) {
                     if chip(ui, &c.title, c.selected).clicked() {
                         app.actions.push(Action::HomeChip(c.params.clone()));
                     }
@@ -1181,21 +1186,70 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Downloads");
     let songs = crate::downloads::list();
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(format!("{} songs \u{2022} {}", songs.len(), crate::downloads::folder().display()))
-            .font(theme::regular(13.0))
-            .color(theme::text_dim()),
-    );
+    let active_count = app.downloads_active.len();
+    let summary = if active_count > 0 {
+        format!("{} downloading \u{2022} {} songs \u{2022} {}", active_count, songs.len(), crate::downloads::folder().display())
+    } else {
+        format!("{} songs \u{2022} {}", songs.len(), crate::downloads::folder().display())
+    };
+    ui.label(RichText::new(summary).font(theme::regular(13.0)).color(theme::text_dim()));
     ui.add_space(12.0);
-    if songs.is_empty() {
-        ui.label(RichText::new("No downloads yet").font(theme::semibold(16.0)).color(theme::text()));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Right-click a song and choose Download to keep it on this computer, playable offline.")
-                .font(theme::regular(13.0))
-                .color(theme::text_dim()),
-        );
+    if !app.downloads_active.is_empty() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        let accent = app.accent_color();
+        ui.label(RichText::new("Downloading").font(theme::semibold(16.0)).color(theme::text()));
+        ui.add_space(8.0);
+        for d in &app.downloads_active {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(680.0), 58.0), Sense::hover());
+            ui.painter().rect_filled(rect, 10.0, theme::glass(0.06));
+            let img = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), Vec2::splat(38.0));
+            if d.thumbs.is_empty() {
+                ui.painter().rect_filled(img, theme::thumb_radius(), theme::glass(0.08));
+                widgets::icon_at(ui, img.center(), icon::MUSIC, 16.0, theme::text_dim());
+            } else {
+                paint_cover(ui, img, &d.thumbs, theme::thumb_radius(), 1.0);
+            }
+            let text_x = img.right() + 12.0;
+            let text_w = (rect.right() - text_x - 16.0).max(60.0);
+            let status = match d.total {
+                Some(tot) if tot > 0 => format!(
+                    "{:.0}% \u{2022} {:.1} / {:.1} MB",
+                    (d.progress * 100.0).clamp(0.0, 100.0),
+                    d.downloaded as f64 / (1024.0 * 1024.0),
+                    tot as f64 / (1024.0 * 1024.0)
+                ),
+                _ if d.downloaded > 0 => format!("{:.1} MB", d.downloaded as f64 / (1024.0 * 1024.0)),
+                _ => "Preparing\u{2026}".to_owned(),
+            };
+            widgets::text_at(ui, pos2(text_x, rect.top() + 9.0), &d.title, theme::semibold(14.0), theme::text(), (text_w - 130.0).max(40.0));
+            let sg = widgets::galley(ui, &status, theme::regular(12.0), theme::text_dim(), 150.0);
+            ui.painter().galley(pos2(rect.right() - 14.0 - sg.size().x, rect.top() + 11.0), sg, theme::text_dim());
+            if !d.artist.is_empty() {
+                widgets::text_at(ui, pos2(text_x, rect.top() + 27.0), &d.artist, theme::regular(12.0), theme::text_dim(), text_w);
+            }
+            let bar = Rect::from_min_max(pos2(text_x, rect.bottom() - 10.0), pos2(rect.right() - 14.0, rect.bottom() - 6.0));
+            ui.painter().rect_filled(bar, 2.0, theme::glass(0.14));
+            let frac = if d.progress > 0.0 {
+                d.progress.clamp(0.0, 1.0)
+            } else {
+                0.25 + 0.15 * ((now * 3.0) as f32).sin().abs()
+            };
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 2.0, accent);
+            ui.add_space(6.0);
+        }
         ui.add_space(10.0);
+    }
+    if songs.is_empty() {
+        if app.downloads_active.is_empty() {
+            ui.label(RichText::new("No downloads yet").font(theme::semibold(16.0)).color(theme::text()));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Right-click a song and choose Download to keep it on this computer, playable offline.")
+                    .font(theme::regular(13.0))
+                    .color(theme::text_dim()),
+            );
+            ui.add_space(10.0);
+        }
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
         }

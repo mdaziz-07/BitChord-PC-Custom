@@ -284,9 +284,32 @@ impl App {
                     self.loading = false;
                 }
             }
-            Resp::Downloaded { title, path } => {
+            Resp::DownloadProgress { video_id, title, artist, progress, downloaded, total } => {
+                if let Some(d) = self.downloads_active.iter_mut().find(|d| d.video_id == video_id) {
+                    d.title = title;
+                    d.artist = artist;
+                    d.progress = progress;
+                    d.downloaded = downloaded;
+                    d.total = total;
+                } else {
+                    self.downloads_active.push(super::ActiveDownload {
+                        video_id,
+                        title,
+                        artist,
+                        thumbs: Vec::new(),
+                        progress,
+                        downloaded,
+                        total,
+                    });
+                }
+            }
+            Resp::Downloaded { video_id, title, path } => {
+                self.downloads_active.retain(|d| d.video_id != video_id);
                 log::info!("downloaded to {}", path.display());
                 self.toast(format!("Downloaded \u{201c}{title}\u{201d}"));
+            }
+            Resp::DownloadFailed { video_id } => {
+                self.downloads_active.retain(|d| d.video_id != video_id);
             }
             Resp::Uploaded { done, failed } => {
                 let songs = |n: usize| if n == 1 { "1 song".to_owned() } else { format!("{n} songs") };
@@ -537,6 +560,20 @@ impl App {
             self.account_avatar = page.shelves.iter().find(|s| s.title == "Listen again").and_then(|s| s.strap_thumb.clone());
         }
         let mut chips = page.chips;
+        // Move Podcasts out of the front mood strip so music moods lead cleanly.
+        if !chips.is_empty() {
+            let mut rest = Vec::with_capacity(chips.len());
+            let mut pods = Vec::new();
+            for c in chips {
+                if c.title.eq_ignore_ascii_case("Podcasts") || c.title.eq_ignore_ascii_case("Podcast") {
+                    pods.push(c);
+                } else {
+                    rest.push(c);
+                }
+            }
+            rest.extend(pods);
+            chips = rest;
+        }
         // The feed marks the active mood itself; keep the bar when it doesn't send chips.
         if chips.is_empty() {
             chips = self.home.as_ref().map(|h| h.chips.clone()).unwrap_or_default();

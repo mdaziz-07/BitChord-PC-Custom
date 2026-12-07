@@ -576,9 +576,22 @@ pub struct App {
     /// Settings shows the Listen together section rather than its list of sections.
     jam_open: bool,
     actions: Vec<Action>,
+    downloads_active: Vec<ActiveDownload>,
     dialog: Option<Dialog>,
     share_pending: Option<String>,
     smoke: Option<String>,
+}
+
+/// Active background song download shown in the Downloads page and top-right indicator.
+#[derive(Clone)]
+pub(super) struct ActiveDownload {
+    pub(super) video_id: String,
+    pub(super) title: String,
+    pub(super) artist: String,
+    pub(super) thumbs: Vec<crate::model::Thumb>,
+    pub(super) progress: f32,
+    pub(super) downloaded: u64,
+    pub(super) total: Option<u64>,
 }
 
 /// Active sleep timer state (pauses playback when the countdown or song ends).
@@ -853,6 +866,7 @@ impl App {
             jam: Default::default(),
             toast: None,
             actions: Vec::new(),
+            downloads_active: Vec::new(),
             dialog: None,
             share_pending: None,
             smoke: None,

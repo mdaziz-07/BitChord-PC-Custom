@@ -147,6 +147,24 @@ impl App {
             }
             Action::Download(track) => {
                 self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
+                if let Some(d) = self.downloads_active.iter_mut().find(|d| d.video_id == track.id) {
+                    d.title = track.title.clone();
+                    d.artist = track.artist_line();
+                    d.thumbs = track.thumbs.clone();
+                    d.progress = 0.0;
+                    d.downloaded = 0;
+                    d.total = None;
+                } else {
+                    self.downloads_active.push(super::ActiveDownload {
+                        video_id: track.id.clone(),
+                        title: track.title.clone(),
+                        artist: track.artist_line(),
+                        thumbs: track.thumbs.clone(),
+                        progress: 0.0,
+                        downloaded: 0,
+                        total: None,
+                    });
+                }
                 // The song version playing for a music video: that video plays the file too.
                 let for_video = if self.playing_as().is_some_and(|s| s.id == track.id) { self.current_id().map(str::to_owned) } else { None };
                 self.backend.request(Req::Download { track, for_video });

@@ -63,10 +63,17 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     app.last_frame = now;
     let look = app.look();
     let b = &look.background;
-    let mode = page_mode(look);
+    let home = app.page == Page::Home;
+    let mode = if home && b.mode != BgMode::Solid { b.mode } else { page_mode(look) };
     // Light pages are the art at full strength under a white wash, a pale tint of the cover.
     let light = theme::light();
-    let dim = if light { 1.0 } else { look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0) };
+    let dim = if light {
+        1.0
+    } else if home {
+        b.np_dim.clamp(0.02, 1.0)
+    } else {
+        look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0)
+    };
     // Now playing animates the shader itself, so keep the clock running for it too.
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
     let moving = app.anim_bg && animated && app.playing();
@@ -93,10 +100,14 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
             Params {
                 time: app.bg_time as f32,
                 blend,
-                intensity: if still { 0.0 } else { b.intensity * 0.9 },
-                saturation: b.saturation * 0.9,
+                intensity: if still { 0.0 } else if home { b.intensity } else { b.intensity * 0.9 },
+                saturation: if home { b.saturation } else { b.saturation * 0.9 },
                 dim,
-                scale: (b.scale - 0.08).max(1.0) + if still { 0.0 } else { level.min(0.5) * 0.08 },
+                scale: if home {
+                    b.scale + if still { 0.0 } else { level.min(0.5) * 0.12 }
+                } else {
+                    (b.scale - 0.08).max(1.0) + if still { 0.0 } else { level.min(0.5) * 0.08 }
+                },
             },
         );
     } else if mode == BgMode::Solid {
@@ -106,6 +117,9 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     }
     if light {
         painter.rect_filled(screen, 0.0, Color32::from_white_alpha(212));
+    } else if home && mode != BgMode::Solid {
+        let k = b.scrim / 0.3;
+        vgradient(&painter, screen, theme::shade((0.18 * k).min(0.95)), theme::shade((0.42 * k).min(0.95)));
     } else if mode != BgMode::Solid {
         // Keep text readable: darken toward the bottom and under the sidebar.
         vgradient(&painter, screen, theme::shade(0.12), theme::shade(0.55));
@@ -186,22 +200,30 @@ fn refresh_button(ui: &mut Ui, at: Pos2, loading: bool) -> bool {
         ui.painter().circle_filled(rect.center(), 11.0, theme::glass(0.10 * h));
     }
     let col = theme::lerp_color(theme::text_dim(), theme::text(), if loading { 0.85 } else { h });
+    let spin = if loading {
+        ui.ctx().request_repaint();
+        (ui.input(|i| i.time) as f32) * 5.0
+    } else {
+        0.0
+    };
     let c = rect.center();
-    let r = 5.4;
-    let steps = 14;
-    let a0 = -0.35f32;
-    let a1 = std::f32::consts::PI * 1.45;
+    let r = 5.5;
+    let steps = 18;
+    let a_start = 0.20 * std::f32::consts::PI + spin;
+    let a_end = 1.80 * std::f32::consts::PI + spin;
     let pts: Vec<Pos2> = (0..=steps)
         .map(|i| {
-            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            let a = a_start + (a_end - a_start) * (i as f32 / steps as f32);
             pos2(c.x + r * a.cos(), c.y + r * a.sin())
         })
         .collect();
-    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.55, col)));
-    // Arrowhead at the leading clockwise tip (`a0`).
-    let tip = pos2(c.x + r * a0.cos(), c.y + r * a0.sin());
-    ui.painter().line_segment([tip, tip + vec2(-4.2, -0.4)], egui::Stroke::new(1.55, col));
-    ui.painter().line_segment([tip, tip + vec2(0.3, -4.2)], egui::Stroke::new(1.55, col));
+    let stroke = egui::Stroke::new(1.6, col);
+    ui.painter().add(egui::Shape::line(pts, stroke));
+    let rad = vec2(a_end.cos(), a_end.sin());
+    let tan = vec2(-a_end.sin(), a_end.cos());
+    let tip = c + rad * r;
+    ui.painter().line_segment([tip, tip + (-tan + rad) * 2.7], stroke);
+    ui.painter().line_segment([tip, tip + (-tan - rad) * 2.7], stroke);
     resp.clicked()
 }
 
@@ -502,11 +524,115 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) {
     // Its focus flag is left alone here: the page still has to see it before the box
     // is drawn, or it would keep overwriting what's being typed with the page's query.
     app.search_rect = None;
+    let show_dl = !app.downloads_active.is_empty() && !matches!(app.page, Page::Search(_));
+    let panel = ui.max_rect();
+    let row = Rect::from_min_size(panel.min, vec2(panel.width(), 44.0));
+    let right = panel.right() - super::titlebar::right_gap(ui.ctx(), row, 20.0);
+    if !app.downloads_active.is_empty() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+    }
+    if show_dl {
+        let dl_pos = pos2(right - 32.0, panel.top() + 2.0);
+        let accent = app.accent_color();
+        let count = app.downloads_active.len();
+        let avg = (app.downloads_active.iter().map(|d| d.progress).sum::<f32>() / count.max(1) as f32).clamp(0.05, 1.0);
+        let mut go_downloads = false;
+        egui::Area::new(ui.scope_id().with("top-downloads")).order(egui::Order::Middle).fixed_pos(dl_pos).show(ui.ctx(), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+            let tip = if count == 1 {
+                format!("Downloading {}", app.downloads_active[0].title)
+            } else {
+                format!("Downloading {count} songs")
+            };
+            let resp = named(resp, &tip).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.14);
+            let c = rect.center();
+            ui.painter().circle_filled(c, 15.0, theme::glass(0.10 + 0.08 * h));
+            ui.painter().circle_stroke(c, 14.5, egui::Stroke::new(2.0, theme::glass(0.18)));
+            let n_arc = 24;
+            let a0 = -std::f32::consts::FRAC_PI_2;
+            let sweep = std::f32::consts::TAU * avg;
+            let pts: Vec<Pos2> = (0..=n_arc)
+                .map(|i| {
+                    let a = a0 + sweep * (i as f32 / n_arc as f32);
+                    pos2(c.x + 14.5 * a.cos(), c.y + 14.5 * a.sin())
+                })
+                .collect();
+            ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(2.2, accent)));
+            icon_at(ui, c, icon::DOWNLOAD, 14.5, theme::lerp_color(theme::text(), Color32::WHITE, h));
+            if count > 1 {
+                let badge = pos2(rect.right() - 4.0, rect.top() + 4.0);
+                ui.painter().circle_filled(badge, 6.5, accent);
+                ui.painter().text(badge, Align2::CENTER_CENTER, count.to_string(), theme::bold(9.0), Color32::WHITE);
+            }
+            egui::Popup::menu(&resp)
+                .frame(theme::popup_frame(ui.style()))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(300.0);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("Downloading ({count})")).font(theme::semibold(13.5)).color(theme::text()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let link = named(
+                                ui.add(egui::Button::new(egui::RichText::new("View all").font(theme::semibold(12.0)).color(accent)).frame(false)),
+                                "Open Downloads",
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if link.clicked() {
+                                go_downloads = true;
+                                ui.close();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().id_salt("top-dl-list").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                        let now = ui.input(|i| i.time);
+                        for d in &app.downloads_active {
+                            let (row_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+                            ui.painter().rect_filled(row_r, 8.0, theme::glass(0.05));
+                            let img = Rect::from_center_size(pos2(row_r.left() + 24.0, row_r.center().y), Vec2::splat(34.0));
+                            if d.thumbs.is_empty() {
+                                ui.painter().rect_filled(img, theme::thumb_radius(), theme::glass(0.08));
+                                icon_at(ui, img.center(), icon::MUSIC, 14.0, theme::text_dim());
+                            } else {
+                                paint_cover(ui, img, &d.thumbs, theme::thumb_radius(), 1.0);
+                            }
+                            let tx = img.right() + 10.0;
+                            let tw = (row_r.right() - tx - 10.0).max(40.0);
+                            let pct = match d.total {
+                                Some(tot) if tot > 0 => format!("{:.0}%", (d.progress * 100.0).clamp(0.0, 100.0)),
+                                _ if d.downloaded > 0 => format!("{:.1} MB", d.downloaded as f64 / (1024.0 * 1024.0)),
+                                _ => "\u{2026}".to_owned(),
+                            };
+                            text_at(ui, pos2(tx, row_r.top() + 7.0), &d.title, theme::semibold(12.5), theme::text(), (tw - 42.0).max(20.0));
+                            let pg = widgets::galley(ui, &pct, theme::semibold(11.5), accent, 52.0);
+                            ui.painter().galley(pos2(row_r.right() - 10.0 - pg.size().x, row_r.top() + 8.0), pg, accent);
+                            if !d.artist.is_empty() {
+                                text_at(ui, pos2(tx, row_r.top() + 22.0), &d.artist, theme::regular(11.0), theme::text_dim(), tw);
+                            }
+                            let bar = Rect::from_min_max(pos2(tx, row_r.bottom() - 9.0), pos2(row_r.right() - 10.0, row_r.bottom() - 5.0));
+                            ui.painter().rect_filled(bar, 2.0, theme::glass(0.14));
+                            let frac = if d.progress > 0.0 {
+                                d.progress.clamp(0.0, 1.0)
+                            } else {
+                                0.25 + 0.15 * ((now * 3.0) as f32).sin().abs()
+                            };
+                            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 2.0, accent);
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(4.0);
+                });
+        });
+        if go_downloads {
+            app.actions.push(Action::Go(Page::Downloads));
+        }
+    }
     if app.loading {
-        let panel = ui.max_rect();
-        let row = Rect::from_min_size(panel.min, vec2(panel.width(), 44.0));
-        let right = panel.right() - super::titlebar::right_gap(ui.ctx(), row, 20.0);
-        let at = pos2(right - 22.0, panel.top() + 8.0);
+        let spin_x = if show_dl { right - 60.0 } else { right - 22.0 };
+        let at = pos2(spin_x, panel.top() + 8.0);
         egui::Area::new(ui.scope_id().with("top-loading")).order(egui::Order::Middle).fixed_pos(at).show(ui.ctx(), |ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -773,7 +899,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     let narrow = cap.width() < 520.0;
     let pad = 16.0;
     let run_w = if narrow { 108.0 } else { 172.0 };
-    let right_w = 104.0;
+    let right_w = 136.0;
     let run_l = cap.left() + pad;
     let right_l = cap.right() - pad - right_w;
     let lcd_l = run_l + run_w + 6.0;
@@ -973,7 +1099,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         ui.painter().galley(pos2(text_r - g.size().x, cy + 2.0), g, col);
     }
 
-    // Right: more (⋯), lyrics, queue. Volume slides over on Ctrl+Up/Down or scroll, and lives inside ⋯.
+    // Right: star (left of lyrics), lyrics, queue, sound (last). Hovering or changing volume
+    // slides a horizontal volume track across slots 0..2 while keeping sound clickable to mute.
     let vol = app.audio.volume();
     if app.last_vol >= 0.0 && (app.last_vol - vol).abs() > 0.005 {
         app.vol_pop_until = now + 1.8;
@@ -990,8 +1117,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         }
     }
     let rslot = |i: usize| right_l + 18.0 + i as f32 * 32.0;
-    let slider = Rect::from_min_size(pos2(right_l + 4.0, cy - 10.0), vec2(right_w - 8.0, 20.0));
-    let reveal = theme::anim_bool(&ctx, "bar-vol-reveal", vol_popped, 0.15);
+    let vhit = Rect::from_center_size(pos2(rslot(3), cy), Vec2::splat(28.0));
+    let slider = Rect::from_min_size(pos2(right_l + 2.0, cy - 10.0), vec2((vhit.left() - 4.0 - (right_l + 2.0)).max(24.0), 20.0));
+    let open_id = ui.scope_id().with("bar-vol-open");
+    let was_open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let vol_band = Rect::from_min_max(pos2(slider.left() - 4.0, cy - 14.0), pos2(vhit.right() + 4.0, cy + 14.0));
+    let v_open = ui.rect_contains_pointer(vhit) || (was_open && (ui.rect_contains_pointer(vol_band) || ui.input(|i| i.pointer.any_down()))) || vol_popped;
+    ui.data_mut(|d| d.insert_temp(open_id, v_open));
+    let reveal = theme::anim_bool(&ctx, "bar-vol-reveal", v_open, 0.15);
     let rbtn = |ui: &mut Ui, i: usize, key: &str, name: &str| -> egui::Response {
         let r = Rect::from_center_size(pos2(rslot(i), cy), Vec2::splat(28.0));
         let resp = ui.interact(r, ui.scope_id().with(("bar-r", key)), Sense::click());
@@ -1000,45 +1133,23 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     if reveal < 0.5 {
         let heard = if held { track.clone() } else { app.playing_track().cloned().or_else(|| track.clone()) };
         let liked = heard.as_ref().is_some_and(|t| app.liked.contains(&t.id));
-        let mr = rbtn(ui, 0, "more", "Options");
-        let mh = theme::anim_bool(&ctx, mr.id.with("h"), mr.hovered(), 0.15);
-        let m_open = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&mr));
-        let mcol = ink((mh + if m_open { 1.0 } else { 0.0 }).min(1.0));
-        for dx in [-4.5, 0.0, 4.5] {
-            ui.painter().circle_filled(mr.rect.center() + vec2(dx, 0.0), 1.5, mcol);
+        let sr = rbtn(ui, 0, "like", if liked { "Remove from favourites" } else { "Add to favourites" });
+        let sh = theme::anim_bool(&ctx, sr.id.with("h"), sr.hovered() && heard.is_some(), 0.15);
+        let pop = heard.as_ref().map_or(0.0, |t| theme::anim_bool(&ctx, ("bar-liked", &t.id), liked, 0.3));
+        if pop > 0.0 || sh > 0.0 {
+            ui.painter().circle_filled(sr.rect.center(), 14.0, theme::glass((0.15 * pop + 0.10 * sh).min(0.28)));
         }
-        egui::Popup::menu(&mr)
-            .frame(theme::popup_frame(ui.style()))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(240.0);
-                ui.add_space(4.0);
-                // Volume row inside options menu
-                let (vr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-                let step = glyphs::volume_step(vol);
-                let mute_r = Rect::from_center_size(pos2(vr.left() + 20.0, vr.center().y), Vec2::splat(26.0));
-                let mresp = named(ui.interact(mute_r, ui.scope_id().with("bar-menu-mute"), Sense::click()), "Mute").on_hover_cursor(egui::CursorIcon::PointingHand);
-                glyphs::draw(ui, mute_r.center(), 16.0, glyphs::VOLUME[step], theme::text_dim());
-                if mresp.clicked() {
-                    toggle_mute(app, ui.ctx());
-                }
-                let srect = Rect::from_min_max(pos2(mute_r.right() + 6.0, vr.center().y - 9.0), pos2(vr.right() - 12.0, vr.center().y + 9.0));
-                volume_slider(app, ui, srect, "bar-menu-vol");
-                if let Some(t) = &heard {
-                    ui.separator();
-                    widgets::song_actions(ui, t, liked, None, true, &mut app.actions);
-                    ui.separator();
-                    super::nowplaying::playback_extras_menu(app, ui);
-                    ui.separator();
-                    if widgets::menu_action(ui, Some(icon::RADIO), "Start radio") {
-                        app.actions.push(Action::Radio(t.clone()));
-                    }
-                    if widgets::menu_action(ui, Some(icon::MAXIMIZE_2), "Open now playing") {
-                        app.actions.push(Action::OpenNowPlaying(true));
-                    }
-                }
-                ui.add_space(4.0);
-            });
+        let sc = theme::lerp_color(ink(sh), accent, pop);
+        let ssize = 17.0 * (1.0 + 0.2 * (pop * std::f32::consts::PI).sin());
+        glyphs::draw(ui, sr.rect.center(), ssize, glyphs::STAR, sc);
+        if pop > 0.0 {
+            glyphs::draw(ui, sr.rect.center(), ssize, glyphs::STAR_FILLED, theme::with_alpha(accent, pop));
+        }
+        if sr.clicked()
+            && let Some(t) = &heard
+        {
+            app.actions.push(Action::Like(t.clone(), !liked));
+        }
 
         let lyrics_on = if app.page == Page::Home && !app.np_open {
             app.home_lyrics_open
@@ -1076,6 +1187,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         }
     } else {
         volume_slider(app, ui, slider, "bar");
+    }
+
+    let pct = format!("Volume {}%", (vol * 100.0).round());
+    let vr = named(ui.interact(vhit, ui.scope_id().with(("bar-r", "sound")), Sense::click()), "Mute")
+        .on_hover_text(pct)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let vh = theme::anim_bool(&ctx, vr.id.with("h"), vr.hovered(), 0.15);
+    let step = glyphs::volume_step(vol);
+    glyphs::draw(ui, vr.rect.center(), 18.0, glyphs::VOLUME[step], theme::lerp_color(theme::text_dim(), theme::text(), vh));
+    if vr.clicked() {
+        toggle_mute(app, &ctx);
     }
 
     if total > 0.0

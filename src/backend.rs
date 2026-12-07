@@ -289,7 +289,17 @@ pub enum Resp {
     ServerQueue(ytm::ServerQueue),
     /// Upload finished: how many files went up, and which failed.
     Uploaded { done: usize, failed: Vec<String> },
-    Downloaded { title: String, path: PathBuf },
+    /// Live byte/ratio progress for an active download.
+    DownloadProgress {
+        video_id: String,
+        title: String,
+        artist: String,
+        progress: f32,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Downloaded { video_id: String, title: String, path: PathBuf },
+    DownloadFailed { video_id: String },
     /// Every source's lyrics for a song (empty when nobody has them).
     Lyrics { video_id: String, lyrics: LyricsSet },
     Segments { video_id: String, segments: Vec<crate::sponsorblock::Segment> },
@@ -840,8 +850,15 @@ impl Backend {
                     Resp::PlayQueue { target, tracks }
                 }
                 Req::Download { track: t, for_video } => {
-                    let path = self.download(&t, for_video).await?;
-                    Resp::Downloaded { title: t.title, path }
+                    self.emit_download_progress(&t, 0, None);
+                    match self.download(&t, for_video).await {
+                        Ok(path) => Resp::Downloaded { video_id: t.id, title: t.title, path },
+                        Err(e) => {
+                            let _ = self.tx.send(Resp::DownloadFailed { video_id: t.id });
+                            self.wake();
+                            return Err(e);
+                        }
+                    }
                 }
                 Req::Play { video_id, generation, at, report, song_of, song, track } => match self.start_playback(&video_id, song_of.as_ref(), song, track.as_ref(), generation, at, report).await {
                     Ok(()) => return Ok(None),
@@ -1409,23 +1426,66 @@ impl Backend {
         })
     }
 
+    fn emit_download_progress(&self, t: &Track, downloaded: u64, total: Option<u64>) {
+        let progress = total
+            .filter(|&tot| tot > 0)
+            .map_or(0.0, |tot| (downloaded as f32 / tot as f32).clamp(0.0, 0.99));
+        let _ = self.tx.send(Resp::DownloadProgress {
+            video_id: t.id.clone(),
+            title: t.title.clone(),
+            artist: t.artist_line(),
+            progress,
+            downloaded,
+            total,
+        });
+        self.wake();
+    }
+
+    async fn run_stream_download(&self, t: &Track, source: Source, s: ResolvedStream) -> anyhow::Result<(Vec<u8>, stream::Format)> {
+        let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info.clone(), false);
+        let dl = stream::download(
+            self.http(),
+            s.url,
+            s.user_agent,
+            shared.clone(),
+            Some(self.refresher(source, &t.id, s.format.clone(), None)),
+            s.ranging,
+        );
+        tokio::pin!(dl);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(120));
+        let mut last = u64::MAX;
+        loop {
+            tokio::select! {
+                _ = &mut dl => break,
+                _ = tick.tick() => {
+                    let (got, tot) = shared.progress();
+                    if got != last {
+                        last = got;
+                        self.emit_download_progress(t, got, (tot > 0).then_some(tot));
+                    }
+                }
+            }
+        }
+        if let Some(e) = shared.error() {
+            anyhow::bail!("{e}");
+        }
+        let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
+        self.emit_download_progress(t, bytes.len() as u64, Some(bytes.len() as u64));
+        Ok((bytes, s.format))
+    }
+
     /// Download a song into the downloads folder, at the best quality the account gets.
     async fn download(&self, t: &Track, for_video: Option<String>) -> anyhow::Result<PathBuf> {
         let (source, s) = self.resolve(&t.id, true, Some(t), true, false).await?;
         log::info!("download {}: {} bytes from {source:?} ({:?})", t.id, s.size, s.format);
-        let ResolvedStream {
-            url,
-            size,
-            mut duration_ms,
-            user_agent,
-            mut loudness_db,
-            format: s_format,
-            info: mut hires_info,
-            ranging,
-            data,
-        } = s;
-        let (audio, format) = if let Some(data) = data {
-            match s_format {
+        let mut duration_ms = s.duration_ms;
+        let mut loudness_db = s.loudness_db;
+        let mut hires_info = s.info.clone();
+        let (audio, format) = if s.data.is_some() {
+            let data = s.data.unwrap();
+            let total = data.len() as u64;
+            self.emit_download_progress(t, total, Some(total));
+            match s.format {
                 stream::Format::Pcm { rate, channels } => (
                     wrap_wav(&data, rate, channels),
                     stream::Format::File { hint: "wav", mime: Some("audio/wav".to_owned()) },
@@ -1433,31 +1493,34 @@ impl Backend {
                 other => (data, other),
             }
         } else if source == Source::HiRes {
-            match download_hires_bytes(&self.http(), &url, &user_agent).await {
-                Ok(bytes) => (bytes, s_format),
+            let total_hint = (s.size > 0 && s.size != crate::hires::UNKNOWN_SIZE).then_some(s.size);
+            self.emit_download_progress(t, 0, total_hint);
+            let mut last_report = std::time::Instant::now();
+            match download_hires_bytes(&self.http(), &s.url, &s.user_agent, |got, tot| {
+                let now = std::time::Instant::now();
+                if got > 0 && now.duration_since(last_report) >= std::time::Duration::from_millis(120) {
+                    last_report = now;
+                    self.emit_download_progress(t, got, tot.or(total_hint));
+                }
+            })
+            .await
+            {
+                Ok(bytes) => {
+                    let len = bytes.len() as u64;
+                    self.emit_download_progress(t, len, Some(len));
+                    (bytes, s.format)
+                }
                 Err(e) => {
                     log::warn!("hi-res download failed for {}, falling back to YouTube: {e:#}", t.id);
                     let (fb_src, fb) = self.resolve(&t.id, true, Some(t), false, false).await?;
                     hires_info = None;
                     duration_ms = fb.duration_ms;
                     loudness_db = fb.loudness_db;
-                    let shared = Shared::new(fb.size, fb.duration_ms, fb.loudness_db, fb.format.clone(), None, false);
-                    stream::download(self.http(), fb.url, fb.user_agent, shared.clone(), Some(self.refresher(fb_src, &t.id, fb.format.clone(), None)), fb.ranging).await;
-                    if let Some(err) = shared.error() {
-                        anyhow::bail!("{err}");
-                    }
-                    let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-                    (bytes, fb.format)
+                    self.run_stream_download(t, fb_src, fb).await?
                 }
             }
         } else {
-            let shared = Shared::new(size, duration_ms, loudness_db, s_format.clone(), hires_info.clone(), false);
-            stream::download(self.http(), url, user_agent, shared.clone(), Some(self.refresher(source, &t.id, s_format.clone(), None)), ranging).await;
-            if let Some(e) = shared.error() {
-                anyhow::bail!("{e}");
-            }
-            let bytes = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-            (bytes, s_format)
+            self.run_stream_download(t, source, s).await?
         };
         let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
             Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
@@ -1982,7 +2045,12 @@ pub fn art_url(t: &Track) -> Option<String> {
     model::pick(&t.thumbs, 120).map(|u| sized(u, 544))
 }
 
-async fn download_hires_bytes(http: &reqwest::Client, url: &str, ua: &str) -> anyhow::Result<Vec<u8>> {
+async fn download_hires_bytes(
+    http: &reqwest::Client,
+    url: &str,
+    ua: &str,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
     let chunk_timeout = std::time::Duration::from_secs(30);
     let mut resp = tokio::time::timeout(
         chunk_timeout,
@@ -1992,7 +2060,8 @@ async fn download_hires_bytes(http: &reqwest::Client, url: &str, ua: &str) -> an
     .map_err(|_| anyhow::anyhow!("hi-res download timed out"))?
     .and_then(reqwest::Response::error_for_status)
     .map_err(reqwest::Error::without_url)?;
-    let cap = resp.content_length().filter(|&n| n > 0 && n <= 300 * 1024 * 1024).unwrap_or(0) as usize;
+    let total = resp.content_length().filter(|&n| n > 0);
+    let cap = total.filter(|&n| n <= 300 * 1024 * 1024).unwrap_or(0) as usize;
     let mut out = Vec::with_capacity(cap);
     while let Some(chunk) = tokio::time::timeout(chunk_timeout, resp.chunk())
         .await
@@ -2000,6 +2069,7 @@ async fn download_hires_bytes(http: &reqwest::Client, url: &str, ua: &str) -> an
         .map_err(reqwest::Error::without_url)?
     {
         out.extend_from_slice(&chunk);
+        on_progress(out.len() as u64, total);
     }
     anyhow::ensure!(!out.is_empty(), "hi-res server returned an empty file");
     Ok(out)
