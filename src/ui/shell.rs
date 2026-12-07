@@ -1245,7 +1245,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         let gen_key = egui::Id::new(("queue-slide-gen", salt));
         let start_key = egui::Id::new("queue-drag-start");
         let mut drop_gen: u64 = ui.ctx().data(|d| d.get_temp::<u64>(gen_key)).unwrap_or(0);
-        let mut drag: Option<QueueDrag> = ui.ctx().data(|d| d.get_temp::<QueueDrag>(drag_key));
+        let mut drag: Option<QueueDrag> = ui.ctx().data(|d| d.get_temp::<Option<QueueDrag>>(drag_key)).flatten();
         if drag.is_none() {
             if let Some((from, row_top)) = ui.ctx().data(|d| d.get_temp::<(usize, f32)>(start_key)) {
                 if from >= first_upcoming && from < app.queue.tracks.len() {
@@ -1253,7 +1253,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                     let py = ui.input(|i| i.pointer.interact_pos()).map_or(row_top + widgets::ROW_H * 0.5, |p| p.y);
                     let init = QueueDrag { from, target: from, grab_y: (py - row_top).clamp(0.0, widgets::ROW_H) };
                     drag = Some(init);
-                    ui.ctx().data_mut(|d| d.insert_temp(drag_key, init));
+                    ui.ctx().data_mut(|d| d.insert_temp::<Option<QueueDrag>>(drag_key, Some(init)));
                 }
             }
         }
@@ -1261,7 +1261,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         if let Some(d) = drag {
             if d.from < first_upcoming || d.from >= app.queue.tracks.len() {
                 drag = None;
-                ui.ctx().data_mut(|mem| mem.remove_temp::<QueueDrag>(drag_key));
+                ui.ctx().data_mut(|mem| mem.insert_temp::<Option<QueueDrag>>(drag_key, None));
             }
         }
 
