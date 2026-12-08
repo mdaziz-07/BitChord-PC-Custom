@@ -1309,10 +1309,10 @@ pub(super) fn queue_panel_header(app: &mut App, ui: &mut Ui, is_drawer: bool) {
     ui.horizontal(|ui| {
         let up_active = app.queue_tab == super::QueueTab::UpNext;
         let hist_active = app.queue_tab == super::QueueTab::History;
-        if super::pages::chip(ui, "Up next", up_active).clicked() {
+        if widgets::chip(ui, "Up next", up_active).clicked() {
             app.queue_tab = super::QueueTab::UpNext;
         }
-        if super::pages::chip(ui, "History", hist_active).clicked() {
+        if widgets::chip(ui, "History", hist_active).clicked() {
             app.queue_tab = super::QueueTab::History;
             if app.history.is_none() && !app.offline_mode && app.logged_in {
                 app.backend.request(crate::backend::Req::History);

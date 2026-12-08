@@ -3,13 +3,13 @@
 use std::sync::{Arc, Mutex};
 
 use egui::text::LayoutJob;
-use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use image::{Rgba, RgbaImage, imageops};
 
 use crate::model::{Track, pick, sized};
 use crate::theme::{self, icon};
 
-use super::{notes, pages, widgets};
+use super::{notes, widgets};
 
 const CARD_W: u32 = 900;
 const CARD_H: u32 = 1125;
@@ -189,7 +189,7 @@ pub fn show(state: &mut State, ctx: &egui::Context) -> (bool, Option<String>) {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                             for s in CardTheme::ALL {
-                                if pages::pill(ui, s.label(), None, state.style == s).clicked() {
+                                if widgets::pill(ui, s.label(), None, state.style == s).clicked() {
                                     state.style = s;
                                 }
                             }
@@ -198,12 +198,12 @@ pub fn show(state: &mut State, ctx: &egui::Context) -> (bool, Option<String>) {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            if pages::pill(ui, "Copy image", Some(icon::COPY), false).clicked()
+                            if widgets::pill(ui, "Copy image", Some(icon::COPY), false).clicked()
                                 && let Some(rgba) = &state.rendered_rgba
                             {
                                 toast_msg = copy_image_to_clipboard(rgba, &state.status, ui.ctx().clone());
                             }
-                            if pages::pill(ui, "Save PNG", Some(icon::DOWNLOAD), true).clicked()
+                            if widgets::pill(ui, "Save PNG", Some(icon::DOWNLOAD), true).clicked()
                                 && let Some(rgba) = &state.rendered_rgba
                             {
                                 toast_msg = save_png_dialog(rgba, &state.track);
@@ -464,7 +464,7 @@ fn font_line_height(font: &egui::FontId) -> f32 {
 
 fn composite_galley(
     canvas: &mut RgbaImage,
-    atlas: &egui::FontImage,
+    atlas: &egui::ColorImage,
     galley: &egui::Galley,
     origin: Pos2,
     tint: Color32,

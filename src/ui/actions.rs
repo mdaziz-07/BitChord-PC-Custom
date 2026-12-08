@@ -357,7 +357,8 @@ impl App {
         for l in &lyrics.lines {
             let trimmed = l.text.trim();
             if !trimmed.is_empty() && !l.instrumental {
-                lines.push((l.start, trimmed.to_owned()));
+                let start = (lyrics.sync != crate::lyrics::Sync::None).then_some(l.start as f64 / 1000.0);
+                lines.push((start, trimmed.to_owned()));
             }
         }
         if lines.is_empty() {
