@@ -192,6 +192,17 @@ impl Queue {
         true
     }
 
+    /// Drop everything queued after the current song.
+    pub fn clear_upcoming(&mut self) -> usize {
+        let keep = self.index.map_or(0, |c| c + 1).min(self.tracks.len());
+        let removed = self.tracks.len().saturating_sub(keep);
+        if removed > 0 {
+            self.tracks.truncate(keep);
+            self.fill = None;
+        }
+        removed
+    }
+
     /// Radio songs for `seed` join the end, without the seed or songs already queued.
     /// Returns whether the song playing was the last one.
     pub fn add_radio(&mut self, seed: &str, tracks: Vec<Track>) -> bool {

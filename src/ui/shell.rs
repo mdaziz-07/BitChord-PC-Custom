@@ -259,8 +259,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let step = 26.0 - 8.0 * t;
         let yc = hr.top() + 16.0 + 31.0 * t;
         if refresh_button(ui, pos2(x + 11.0, yc), app.home_loading) && !app.home_loading {
-            app.actions.push(Action::HomeChip(None));
-            app.actions.push(Action::Go(Page::Home));
+            app.actions.push(Action::RefreshHome);
         }
         if history_button(ui, pos2(x + 11.0 + step, yc), icon::CHEVRON_LEFT, "Back") {
             app.nav_back();
@@ -876,13 +875,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         ui.interact(cap, ui.id().with("player-cap"), Sense::hover());
     }
     let ctx = ui.ctx().clone();
-    widgets::soft_shadow(ui, cap, H / 2.0, 20.0, 0.42);
-    // Frosted capsule floating over the bottom of the screen.
-    ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.88));
-    let top = Rect::from_min_max(cap.min, pos2(cap.max.x, cap.min.y + H * 0.55));
-    ui.painter().rect_filled(top, egui::CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }, theme::glass(0.06));
-    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.18)), egui::StrokeKind::Inside);
-    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, theme::glass(0.22)));
+    widgets::soft_shadow(ui, cap, H / 2.0, 22.0, 0.34);
+    // Liquid Glass capsule floating over the bottom of the screen.
+    ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.32));
+    ui.painter().rect_filled(cap, H / 2.0, theme::glass(0.11));
+    let sheen = Rect::from_min_max(pos2(cap.left() + H * 0.45, cap.top() + 1.5), pos2(cap.right() - H * 0.45, cap.center().y + 6.0));
+    vgradient(ui.painter(), sheen, theme::glass(0.09), Color32::TRANSPARENT);
+    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.28)), egui::StrokeKind::Inside);
+    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, Color32::from_white_alpha(85)));
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is
@@ -1070,10 +1070,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         }
     }
     let mut ax = text_l;
+    let bw = if !narrow { super::nowplaying::audio_badge_icon_width(app, true) } else { 0.0 };
+    let badge_reserve = if bw > 0.0 { bw + 8.0 } else { 0.0 };
     if afade > 0.01 && let Some(t) = &track {
         for (i, a) in t.artists.iter().enumerate() {
             let s = if i + 1 < t.artists.len() { format!("{}, ", a.name) } else { a.name.clone() };
-            let r = text_at(ui, pos2(ax, cy + 2.0), &s, theme::regular(11.5), theme::with_alpha(theme::text_dim(), afade), (text_l + text_w - ax).max(10.0));
+            let r = text_at(ui, pos2(ax, cy + 2.0), &s, theme::regular(11.5), theme::with_alpha(theme::text_dim(), afade), (text_l + text_w - badge_reserve - ax).max(10.0));
             if let Some(id) = &a.id {
                 let resp = ui.interact(r, ui.scope_id().with(("bar-artist", i)), Sense::click());
                 let resp = named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1085,9 +1087,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
                 }
             }
             ax = r.right();
-            if ax > text_l + text_w {
+            if ax > text_l + text_w - badge_reserve {
                 break;
             }
+        }
+        if bw > 0.0 && hold.is_none() {
+            let bx = (ax + 6.0 + bw / 2.0).min(text_l + text_w - bw / 2.0);
+            super::nowplaying::audio_badge_icon(app, ui, pos2(bx, cy + 9.0), true);
         }
     }
     if focus > 0.0 && total > 0.0 {
@@ -1121,9 +1127,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     let slider = Rect::from_min_size(pos2(right_l + 2.0, cy - 10.0), vec2((vhit.left() - 4.0 - (right_l + 2.0)).max(24.0), 20.0));
     let open_id = ui.scope_id().with("bar-vol-open");
     let was_open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let hover = |r: Rect| ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
     let vol_band = Rect::from_min_max(pos2(slider.left() - 4.0, cy - 14.0), pos2(vhit.right() + 4.0, cy + 14.0));
-    let v_open = ui.rect_contains_pointer(vhit) || (was_open && (ui.rect_contains_pointer(vol_band) || ui.input(|i| i.pointer.any_down()))) || vol_popped;
+    let v_open = hover(vhit) || ui.rect_contains_pointer(vhit) || (was_open && (hover(vol_band) || ui.input(|i| i.pointer.any_down()))) || vol_popped;
     ui.data_mut(|d| d.insert_temp(open_id, v_open));
+    if v_open != was_open {
+        ctx.request_repaint();
+    }
     let reveal = theme::anim_bool(&ctx, "bar-vol-reveal", v_open, 0.15);
     let rbtn = |ui: &mut Ui, i: usize, key: &str, name: &str| -> egui::Response {
         let r = Rect::from_center_size(pos2(rslot(i), cy), Vec2::splat(28.0));
@@ -1136,9 +1146,6 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         let sr = rbtn(ui, 0, "like", if liked { "Remove from favourites" } else { "Add to favourites" });
         let sh = theme::anim_bool(&ctx, sr.id.with("h"), sr.hovered() && heard.is_some(), 0.15);
         let pop = heard.as_ref().map_or(0.0, |t| theme::anim_bool(&ctx, ("bar-liked", &t.id), liked, 0.3));
-        if pop > 0.0 || sh > 0.0 {
-            ui.painter().circle_filled(sr.rect.center(), 14.0, theme::glass((0.15 * pop + 0.10 * sh).min(0.28)));
-        }
         let sc = theme::lerp_color(ink(sh), accent, pop);
         let ssize = 17.0 * (1.0 + 0.2 * (pop * std::f32::consts::PI).sin());
         glyphs::draw(ui, sr.rect.center(), ssize, glyphs::STAR, sc);
@@ -1293,18 +1300,92 @@ fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str) {
 // ------------------------------------------------------------------ queue drawer
 
 pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
+    queue_panel_header(app, ui, true);
+    ui.add_space(8.0);
+    queue_contents(app, ui, "drawer");
+}
+
+pub(super) fn queue_panel_header(app: &mut App, ui: &mut Ui, is_drawer: bool) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Up next").font(theme::bold(20.0)));
+        let up_active = app.queue_tab == super::QueueTab::UpNext;
+        let hist_active = app.queue_tab == super::QueueTab::History;
+        if super::pages::chip(ui, "Up next", up_active).clicked() {
+            app.queue_tab = super::QueueTab::UpNext;
+        }
+        if super::pages::chip(ui, "History", hist_active).clicked() {
+            app.queue_tab = super::QueueTab::History;
+            if app.history.is_none() && !app.offline_mode && app.logged_in {
+                app.backend.request(crate::backend::Req::History);
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Left of the window buttons, which sit over the drawer's top right.
-            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
-            if icon_button(ui, icon::X, 16.0, "Close queue", false).clicked() {
-                app.queue_open = false;
+            if is_drawer {
+                // Left of the window buttons, which sit over the drawer's top right.
+                ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
+                if icon_button(ui, icon::X, 16.0, "Close queue", false).clicked() {
+                    app.queue_open = false;
+                }
+            } else if icon_button(ui, icon::X, 16.0, "Close queue (Q)", false).clicked() {
+                app.np_tab = if app.no_lyrics() { NpTab::Art } else { NpTab::Lyrics };
+            }
+            if up_active && !app.queue.tracks.is_empty() {
+                let has_upcoming = app.queue.index.is_some_and(|i| i + 1 < app.queue.tracks.len());
+                if has_upcoming && icon_button(ui, icon::TRASH_2, 14.5, "Clear up next", false).clicked() {
+                    app.actions.push(Action::QueueClear);
+                }
+                if icon_button(ui, icon::LIST_PLUS, 14.5, "Save queue as playlist", false).clicked() {
+                    app.actions.push(Action::NewPlaylist(app.queue.tracks.clone()));
+                }
             }
         });
     });
-    ui.add_space(8.0);
-    queue_list(app, ui, "drawer");
+}
+
+pub(super) fn queue_contents(app: &mut App, ui: &mut Ui, salt: &str) {
+    match app.queue_tab {
+        super::QueueTab::UpNext => queue_list(app, ui, salt),
+        super::QueueTab::History => queue_history_list(app, ui, salt),
+    }
+}
+
+fn queue_history_list(app: &mut App, ui: &mut Ui, salt: &str) {
+    let rows = super::pages::Rows::new(app, ui.input(|i| i.time));
+    let mut items: Vec<crate::model::Track> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let start = app.queue.index.unwrap_or(0);
+    for t in app.queue.tracks.get(..start).unwrap_or_default().iter().rev() {
+        if seen.insert(t.id.clone()) {
+            items.push(t.clone());
+        }
+    }
+    if let Some(hist) = &app.history {
+        for t in hist {
+            if seen.insert(t.id.clone()) {
+                items.push(t.clone());
+            }
+        }
+    }
+    egui::ScrollArea::vertical().id_salt(("queue-history", salt)).auto_shrink(false).show(ui, |ui| {
+        if items.is_empty() {
+            let msg = if app.logged_in && app.history.is_none() && !app.offline_mode {
+                "Loading recently played…"
+            } else {
+                "No recently played songs yet"
+            };
+            ui.label(egui::RichText::new(msg).color(theme::text_dim()));
+            return;
+        }
+        let mut pending = Vec::new();
+        let n = items.len();
+        widgets::visible_rows(ui, n, |ui, i| {
+            let t = &items[i];
+            let o = rows.opts(&app.liked, t, None, false);
+            if widgets::track_row(ui, t, &o, &mut pending).clicked() {
+                pending.push(Action::Play(items.clone(), i));
+            }
+        });
+        app.actions.extend(pending);
+    });
 }
 
 pub fn home_lyrics_drawer(app: &mut App, ui: &mut Ui, now: f64) {
@@ -1351,6 +1432,37 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             return;
         }
         let start = app.queue.index.unwrap_or(0);
+        if start > 0 {
+            let label = format!("Played ({start})");
+            let glyph = if app.played_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+            let (hdr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+            let resp = named(resp, "Toggle played tracks").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+            if h > 0.0 {
+                ui.painter().rect_filled(hdr, 6.0, theme::glass(0.07 * h));
+            }
+            icon_at(ui, pos2(hdr.left() + 12.0, hdr.center().y), glyph, 13.0, theme::text_dim());
+            ui.painter().text(pos2(hdr.left() + 26.0, hdr.center().y), Align2::LEFT_CENTER, &label, theme::semibold(12.5), theme::text_dim());
+            if resp.clicked() {
+                app.played_open = !app.played_open;
+            }
+            if app.played_open {
+                let mut played_pending = Vec::new();
+                ui.scope(|ui| {
+                    ui.multiply_opacity(0.62);
+                    for i in 0..start {
+                        let t = &app.queue.tracks[i];
+                        let o = rows.opts(&app.liked, t, None, false);
+                        if widgets::track_row(ui, t, &o, &mut played_pending).clicked() {
+                            played_pending.push(Action::QueueJump(i));
+                        }
+                    }
+                });
+                app.actions.extend(played_pending);
+                ui.add_space(4.0);
+            }
+            ui.add_space(4.0);
+        }
         ui.checkbox(&mut app.autoplay, egui::RichText::new("Autoplay similar songs").color(theme::text_dim())).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.add_space(6.0);
         let cursor_min = ui.cursor().min;

@@ -517,6 +517,8 @@ pub struct Backend {
     atmos: Arc<std::sync::atomic::AtomicBool>,
     /// Play YouTube first and upgrade to hi-res in the background.
     disable_direct: Arc<std::sync::atomic::AtomicBool>,
+    /// Offline mode: play downloaded files only without making network stream requests.
+    offline: Arc<std::sync::atomic::AtomicBool>,
     /// Songs the listener sent back to YouTube audio: no addon copy until they leave.
     reverted: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Song versions of music videos looked up this session (`None`: there's none), by
@@ -549,7 +551,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), hires: Default::default(), atmos: Default::default(), disable_direct: Default::default(), reverted: Default::default(), songs: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), hires: Default::default(), atmos: Default::default(), disable_direct: Default::default(), offline: Default::default(), reverted: Default::default(), songs: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -652,6 +654,10 @@ impl Backend {
 
     pub fn wake(&self) {
         (self.wake)()
+    }
+
+    pub fn set_offline(&self, on: bool) {
+        self.offline.store(on, Ordering::Relaxed);
     }
 
     pub fn request(&self, req: Req) {
@@ -1317,6 +1323,10 @@ impl Backend {
         if let Some(song) = crate::downloads::song_for(listed) {
             return Some(song);
         }
+        // Its own task: when the video plays as its song version, wait for that lookup.
+        if self.offline.load(Ordering::Relaxed) {
+            return None;
+        }
         let start = std::time::Instant::now();
         // Premium gets YouTube's own pair; a search needs the video's length to be sure.
         // The check counts toward the wait (the first one after launch asks YouTube): not
@@ -1393,6 +1403,9 @@ impl Backend {
         let id = video_id.to_owned();
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
             return Ok(shared);
+        }
+        if self.offline.load(Ordering::Relaxed) {
+            anyhow::bail!("Offline mode is on and this song isn't downloaded");
         }
         let (source, s) = self.resolve(video_id, false, track, !self.disable_direct.load(Ordering::Relaxed), prefetch).await?;
         // Atmos arrives already decoded: a complete buffer, no download to run.

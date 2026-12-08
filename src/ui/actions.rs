@@ -266,7 +266,112 @@ impl App {
                     self.play_current_at(at, false);
                 }
             }
+            Action::DownloadAll(tracks) => {
+                let mut queued = 0usize;
+                for track in tracks {
+                    let already_saved = crate::downloads::path(&track.id).is_some();
+                    let already_queued = self.downloads_active.iter().any(|d| d.video_id == track.id);
+                    if already_saved || already_queued {
+                        continue;
+                    }
+                    self.downloads_active.push(super::ActiveDownload {
+                        video_id: track.id.clone(),
+                        title: track.title.clone(),
+                        artist: track.artist_line(),
+                        thumbs: track.thumbs.clone(),
+                        progress: 0.0,
+                        downloaded: 0,
+                        total: None,
+                    });
+                    self.backend.request(Req::Download { track, for_video: None });
+                    queued += 1;
+                }
+                if queued > 0 {
+                    self.toast(format!("Downloading {queued} {}", if queued == 1 { "song" } else { "songs" }));
+                } else {
+                    self.toast("All songs are already downloaded");
+                }
+            }
+            Action::TogglePin(card) => {
+                if let Some(pos) = self.pins.iter().position(|p| super::targets_match(&p.target, &card.target)) {
+                    self.pins.remove(pos);
+                    self.toast("Removed from pinned shortcuts");
+                } else {
+                    self.pins.insert(0, card);
+                    if self.pins.len() > 16 {
+                        self.pins.truncate(16);
+                    }
+                    self.toast("Pinned to Home");
+                }
+            }
+            Action::SetOffline(on) => {
+                self.set_offline_mode(on);
+                self.toast(if on { "Offline mode on — playing downloads only" } else { "Offline mode off" });
+            }
+            Action::RefreshHome => {
+                if self.page != Page::Home {
+                    self.np_open = false;
+                    self.apple_motion.clear();
+                    let prev = std::mem::replace(&mut self.page, Page::Home);
+                    self.back.push(prev);
+                    self.forward.clear();
+                    self.page_changed = -1.0;
+                }
+                if !self.home_loading {
+                    self.home_loading = true;
+                    self.backend.request(Req::Home(None));
+                }
+            }
+            Action::QueueClear => {
+                let removed = self.queue.clear_upcoming();
+                if removed > 0 {
+                    self.toast(format!("Cleared {removed} upcoming {}", if removed == 1 { "song" } else { "songs" }));
+                } else {
+                    self.toast("No upcoming songs to clear");
+                }
+            }
+            Action::OpenLyricsCard => {
+                if let Some((track, lines, default_start)) = self.quote_card_seed() {
+                    self.dialog = Some(Dialog::LyricsCard(super::quote_card::State::new(track, lines, default_start, self.accent_color())));
+                } else {
+                    self.toast("Load lyrics first to create a quote card");
+                }
+            }
         }
+    }
+
+    pub(super) fn is_pinned(&self, t: &Target) -> bool {
+        self.pins.iter().any(|c| super::targets_match(&c.target, t))
+    }
+
+    pub(super) fn set_offline_mode(&mut self, on: bool) {
+        self.offline_mode = on;
+        self.backend.set_offline(on);
+    }
+
+    fn quote_card_seed(&self) -> Option<(Track, Vec<(Option<f64>, String)>, usize)> {
+        let track = self.shown().cloned().or_else(|| self.current().cloned())?;
+        let (_, set) = self.lyrics.as_ref().filter(|(id, _)| *id == track.id)?;
+        let lyrics = self.lyric_prefs.choose(&track.id, set).and_then(|p| set.get(p))?;
+        let mut lines: Vec<(Option<f64>, String)> = Vec::new();
+        for l in &lyrics.lines {
+            let trimmed = l.text.trim();
+            if !trimmed.is_empty() && !l.instrumental {
+                lines.push((l.start, trimmed.to_owned()));
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let pos = self.seek_drag.unwrap_or_else(|| self.audio.status.position_smooth().as_secs_f32()) as f64;
+        let active = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (s, _))| s.filter(|&st| st <= pos + 0.5).map(|_| i))
+            .next_back()
+            .unwrap_or(0);
+        let default_start = active.saturating_sub(1).min(lines.len().saturating_sub(1));
+        Some((track, lines, default_start))
     }
 
     /// The keyboard shortcuts, from the bindings in Settings › Keyboard shortcuts. A

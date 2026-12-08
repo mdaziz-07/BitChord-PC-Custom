@@ -266,16 +266,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             match tab {
                 NpTab::Lyrics => lyrics_panel(app, &mut rui, r, now, centered),
                 _ => {
-                    rui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Up next").font(theme::bold(20.0)));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(ui, icon::X, 16.0, "Close queue (Q)", false).clicked() {
-                                app.np_tab = if app.no_lyrics() { NpTab::Art } else { NpTab::Lyrics };
-                            }
-                        });
-                    });
+                    super::shell::queue_panel_header(app, &mut rui, false);
                     rui.add_space(8.0);
-                    super::shell::queue_list(app, &mut rui, "np");
+                    super::shell::queue_contents(app, &mut rui, "np");
                 }
             }
         }
@@ -391,19 +384,25 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     } else {
         art_side(cs, col)
     };
-    let art = if app.fullscreen {
+    let base_art = if app.fullscreen {
         let center_y = if app.fullscreen_show_info { col.center().y - 28.0 } else { col.center().y };
         Rect::from_center_size(pos2(col.center().x, center_y), Vec2::splat(side))
     } else {
         Rect::from_center_size(pos2(col.center().x, col.top() + side / 2.0 + (col.height() - side - 190.0).max(0.0) * 0.42), Vec2::splat(side))
     };
     let round = cs.shape != Shape::Rounded;
-    let radius = if round { side / 2.0 } else { cs.radius.clamp(0.0, side / 2.0) };
+    let ah = theme::anim_bool(ui.ctx(), "np-art-hover", ui.rect_contains_pointer(base_art) && !app.fullscreen, 0.22);
+    let art = Rect::from_center_size(base_art.center(), base_art.size() * (1.0 + 0.02 * ah * theme::hover_k()));
+    let radius = if round { art.width() / 2.0 } else { cs.radius.clamp(0.0, art.width() / 2.0) };
     let cr = egui::CornerRadius::same(radius.min(255.0) as u8);
-    if cs.glow > 0.0 {
-        let s = egui::epaint::Shadow { offset: [0, 16], blur: 90, spread: 6, color: theme::with_alpha(app.accent_color(), cs.glow.min(1.0) * 0.7) };
-        ui.painter().add(s.as_shape(art, cr));
-    }
+    let glow_k = cs.glow.max(0.42).min(1.0);
+    let s = egui::epaint::Shadow {
+        offset: [0, 14],
+        blur: 84,
+        spread: 8,
+        color: theme::with_alpha(app.accent_color(), (glow_k * 0.56 + 0.14 * ah).min(0.85)),
+    };
+    ui.painter().add(s.as_shape(art, cr));
     if cs.shadow > 0.0 {
         widgets::soft_shadow(ui, art, radius.min(255.0), 60.0, cs.shadow.min(1.0));
     }
@@ -414,15 +413,15 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             app.record_angle = (app.record_angle + dt * std::f64::consts::TAU / cs.spin_secs.max(4.0) as f64) % std::f64::consts::TAU;
         }
         let angle = if cs.shape == Shape::Record { app.record_angle as f32 } else { 0.0 };
-        widgets::paint_disc(ui, egui::Id::unique("np-art"), art.center(), side / 2.0, &track.thumbs, angle, tint, px);
+        widgets::paint_disc(ui, egui::Id::unique("np-art"), art.center(), art.width() / 2.0, &track.thumbs, angle, tint, px);
         if cs.shape == Shape::Record {
             // Vinyl: faint grooves and a spindle hole.
             let p = ui.painter();
             for i in 1..6 {
-                p.circle_stroke(art.center(), side / 2.0 * (0.42 + i as f32 * 0.1), egui::Stroke::new(1.0, theme::shade(0.18)));
+                p.circle_stroke(art.center(), art.width() / 2.0 * (0.42 + i as f32 * 0.1), egui::Stroke::new(1.0, theme::shade(0.18)));
             }
-            p.circle_filled(art.center(), side * 0.09, theme::shade(0.35));
-            p.circle_filled(art.center(), side * 0.022, Color32::from_rgb(10, 10, 12));
+            p.circle_filled(art.center(), art.width() * 0.09, theme::shade(0.35));
+            p.circle_filled(art.center(), art.width() * 0.022, Color32::from_rgb(10, 10, 12));
         }
     } else {
         widgets::paint_cover_xfade_px(ui, egui::Id::unique("np-art"), art, &track.thumbs, radius, 1.0, px);
@@ -438,6 +437,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
             ui.painter().rect_filled(art, cr, theme::shade(1.0 - cs.brightness));
         }
     }
+    let art = base_art;
     // In full screen mode, only the cover and lyrics are visible (plus song & artist if enabled). Tapping the cover stops the music.
     if app.fullscreen {
         let art_resp = ui.interact(art, ui.scope_id().with("np-fullscreen-art"), Sense::click());
@@ -955,6 +955,9 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
     let resp = ui.interact(rect, ui.scope_id().with("np-options"), Sense::click());
     let resp = named(resp, "Options").on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if open {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), ui.input(|i| i.time)));
+    }
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
     ui.painter().circle_filled(rect.center(), 17.0, theme::with_alpha(theme::glass(0.09 + 0.07 * h), alpha));
     for dx in [-6.0, 0.0, 6.0] {
@@ -976,6 +979,11 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
             if lyrics {
                 lyric_options(app, ui);
                 menu_divider(ui);
+            }
+            if app.lyrics.as_ref().is_some_and(|(id, set)| id == &track.id && app.lyric_prefs.choose(id, set).is_some())
+                && widgets::menu_action(ui, Some(icon::COPY), "Share lyric card")
+            {
+                app.actions.push(Action::OpenLyricsCard);
             }
             widgets::song_actions(ui, track, liked, None, false, &mut app.actions);
             menu_divider(ui);
@@ -1097,7 +1105,7 @@ fn menu_divider(ui: &mut Ui) {
 /// Compact glass sound pill in the Now Playing header (left of Full screen).
 fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
     let vol = app.audio.volume();
-    let (pill, _) = ui.allocate_exact_size(vec2(148.0, 30.0), Sense::hover());
+    let (pill, _) = ui.allocate_exact_size(vec2(160.0, 30.0), Sense::hover());
     let hovered = ui.rect_contains_pointer(pill);
     let h = theme::anim_bool(ui.ctx(), "np-header-sound-h", hovered, 0.14);
     let r = pill.height() / 2.0;
@@ -1115,7 +1123,7 @@ fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
         app.last_vol = app.audio.volume();
     }
 
-    let track_r = Rect::from_min_max(pos2(mute_rect.right() + 4.0, pill.center().y - 2.0), pos2(pill.right() - 36.0, pill.center().y + 2.0));
+    let track_r = Rect::from_min_max(pos2(mute_rect.right() + 4.0, pill.center().y - 2.0), pos2(pill.right() - 48.0, pill.center().y + 2.0));
     let hit = track_r.expand2(vec2(4.0, 10.0));
     let sresp = ui.interact(hit, ui.scope_id().with("np-sound-slider"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
     sresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
@@ -1147,7 +1155,7 @@ fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
         }
     }
     let pct = format!("{:.0}%", (vol * 100.0).round());
-    ui.painter().text(pos2(pill.right() - 18.0, pill.center().y), egui::Align2::CENTER_CENTER, pct, theme::semibold(11.0), theme::text_dim());
+    ui.painter().text(pos2(pill.right() - 22.0, pill.center().y), egui::Align2::CENTER_CENTER, pct, theme::semibold(11.0), theme::text_dim());
 }
 
 /// Sleep timer quick row shared by Now Playing ⋯ and the player bar ⋯ menu.
@@ -1344,8 +1352,12 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
     let h = if lockup { gh } else { g.size().y.max(if glyph { gh } else { 0.0 }) };
     let rect = Rect::from_min_size(at, vec2(w, h));
     let resp = ui.interact(rect, ui.scope_id().with("audio-badge"), Sense::click());
-    let resp = named(resp, "Audio quality").on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tip = audio_summary_tooltip(info);
+    let resp = named(resp, "Audio quality").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if open {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), ui.input(|i| i.time)));
+    }
     let hover = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
     // Lossless and Atmos wear the song's colour; anything lossy stays quiet.
     let (ink, tint) = if info.lossless() || info.atmos {
@@ -1394,13 +1406,31 @@ pub(super) fn audio_badge_icon(app: &App, ui: &mut Ui, center: egui::Pos2, small
     let gh = glyph_side(small);
     let rect = Rect::from_center_size(center, vec2(gh * quality_mark_aspect(info.atmos), gh));
     let resp = ui.interact(rect, ui.scope_id().with("audio-badge"), Sense::click());
-    let resp = named(resp, "Audio quality").on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tip = audio_summary_tooltip(info);
+    let resp = named(resp, "Audio quality").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let hover = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
     let accent = app.accent_color();
     let tint = theme::with_alpha(accent, 0.85 + 0.15 * hover);
     paint_quality_icon(ui, center, gh, info.atmos, tint, true);
     egui::Popup::menu(&resp).frame(theme::popup_frame(ui.style())).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| audio_info_menu(ui, info));
+}
+
+fn audio_summary_tooltip(info: &crate::hires::Info) -> String {
+    let mut parts = vec![info.badge().to_owned()];
+    if let Some(bits) = info.bit_depth {
+        parts.push(format!("{bits}-bit"));
+    }
+    if let Some(hz) = info.sample_rate {
+        parts.push(rate_text(hz));
+    }
+    if !info.codec.is_empty() {
+        parts.push(info.codec.to_ascii_uppercase());
+    }
+    if let Some(kbps) = bitrate(info) {
+        parts.push(format!("{} kbps", thousands(kbps)));
+    }
+    parts.join(" · ")
 }
 
 /// What the stream is: its source, format and the numbers under those.

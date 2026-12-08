@@ -390,6 +390,10 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         placeholder(app, ui, now, 3, CARD);
         return;
     }
+    if !app.pins.is_empty() {
+        pinned_shortcuts(app, ui);
+        ui.add_space(12.0);
+    }
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
@@ -426,8 +430,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 let (l, r) = shelf_header(ui, &s.title, strap, thumb, true);
                 let nudge = r as i32 - l as i32;
                 let featured = is_listen_again || (i == 0 && cards.iter().any(|c| matches!(c.target, Target::Song(_))));
-                let tile = if featured { feed_tile(ui, false).max(320.0) } else { feed_tile(ui, true) };
-                let feat_h = (tile * 0.85).round();
+                let tile = if featured { (feed_tile(ui, false) * 0.72).clamp(196.0, 236.0) } else { feed_tile(ui, true) };
+                let feat_h = (tile * 1.42).round();
                 let acts = &mut app.actions;
                 let liked = &app.liked;
                 h_scroll(ui, &id, nudge, cards.len(), tile, 20.0, |ui| {
@@ -459,6 +463,76 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
+    }
+}
+
+/// Compact top-of-Home quick-launch row for pinned albums, artists, and playlists.
+fn pinned_shortcuts(app: &mut App, ui: &mut Ui) {
+    let pins = app.pins.clone();
+    if pins.is_empty() {
+        return;
+    }
+    let avail = ui.available_width();
+    let gap = 12.0;
+    let cols = if avail >= 920.0 {
+        4
+    } else if avail >= 620.0 {
+        3
+    } else {
+        2
+    };
+    let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(150.0);
+    let tile_h = 52.0;
+    let shown = pins.len().min(8);
+    let acts = &mut app.actions;
+    for row in pins[..shown].chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for c in row {
+                let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
+                let resp = widgets::named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.16);
+                let r = 8.0;
+                ui.painter().rect_filled(rect, r, theme::glass(0.08 + 0.08 * h));
+                ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, theme::glass(0.07 + 0.08 * h)), egui::StrokeKind::Inside);
+
+                let art = Rect::from_min_size(rect.min + vec2(4.0, 4.0), Vec2::splat(tile_h - 8.0));
+                let art_r = if c.round { art.width() / 2.0 } else { 6.0 };
+                widgets::paint_cover(ui, art, &c.thumbs, art_r, 1.0);
+
+                let play_w = if h > 0.05 { 34.0 } else { 0.0 };
+                let text_x = art.right() + 10.0;
+                let text_w = (rect.right() - 10.0 - play_w - text_x).max(30.0);
+                let g = widgets::galley(ui, &c.title, theme::semibold(13.5), theme::text(), text_w);
+                ui.painter().galley(pos2(text_x, rect.center().y - g.size().y / 2.0), g, theme::text());
+
+                if h > 0.05 {
+                    let pc = pos2(rect.right() - 20.0, rect.center().y);
+                    let pr = Rect::from_center_size(pc, Vec2::splat(28.0));
+                    let presp = widgets::named(ui.interact(pr, resp.id.with("play"), Sense::click()), "Play").on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let ph = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.12);
+                    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+                    ui.painter().circle_filled(pc, 13.0 + 1.0 * ph, theme::with_alpha(accent, h));
+                    let active = widgets::active_state(ui, &c.target);
+                    widgets::play_pause_glyph(ui, pc, 6.2, theme::with_alpha(Color32::WHITE, h), active == Some(true));
+                    if presp.clicked() {
+                        match &c.target {
+                            _ if active.is_some() => acts.push(Action::TogglePlay),
+                            Target::Song(t) => acts.push(Action::Radio(t.clone())),
+                            t => acts.push(Action::PlayCollection(t.clone(), false)),
+                        }
+                    } else if resp.clicked() {
+                        acts.push(Action::Open(c.target.clone()));
+                    }
+                } else if resp.clicked() {
+                    acts.push(Action::Open(c.target.clone()));
+                }
+                egui::Popup::context_menu(&resp).frame(theme::popup_frame(ui.style())).show(|ui| {
+                    widgets::card_menu_contents(ui, c, false, acts);
+                });
+            }
+        });
+        ui.add_space(gap);
     }
 }
 
@@ -768,13 +842,41 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             // Saving only applies to someone else's playlist or an album.
             let save_id = if is_album { c.save_id.clone() } else { (!c.owned).then(|| id.to_owned()) };
             let owned = !is_album && c.owned;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+            let card_pin = Card {
+                title: c.title.clone(),
+                subtitle: c.byline(),
+                thumbs: c.thumbs.clone(),
+                target: target.clone(),
+                round: false,
+                links: c.artists.clone(),
+            };
+            let is_pinned = app.is_pinned(&target);
+            let undownloaded = tracks.iter().filter(|t| crate::downloads::path(&t.id).is_none()).count();
+            let all_downloading = undownloaded > 0
+                && tracks
+                    .iter()
+                    .filter(|t| crate::downloads::path(&t.id).is_none())
+                    .all(|t| app.downloads_active.iter().any(|d| d.video_id == t.id));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
                 play_pill(ui, acts, &target, tracks);
                 if circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), "Shuffle", false).clicked() && !tracks.is_empty() {
                     let mut t = tracks.clone();
                     super::shuffle(&mut t);
                     acts.push(Action::Play(t, 0));
+                }
+                if !tracks.is_empty() {
+                    let label = if undownloaded == 0 {
+                        "Downloaded"
+                    } else if all_downloading {
+                        "Downloading…"
+                    } else {
+                        "Download all"
+                    };
+                    let glyph = if undownloaded == 0 { icon::CHECK } else { icon::DOWNLOAD };
+                    if pill(ui, label, Some(glyph), false).clicked() && undownloaded > 0 && !all_downloading {
+                        acts.push(Action::DownloadAll(tracks.clone()));
+                    }
                 }
                 if circle_action(ui, CircleGlyph::Char(icon::SEARCH), "Search in this list", filter_on).clicked() {
                     toggle_search = true;
@@ -787,6 +889,9 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         && widgets::menu_action(ui, Some(icon::RADIO), "Start radio")
                     {
                         acts.push(Action::Radio(first.clone()));
+                    }
+                    if widgets::menu_action(ui, Some(if is_pinned { icon::PIN_OFF } else { icon::PIN }), if is_pinned { "Unpin from Home" } else { "Pin to Home" }) {
+                        acts.push(Action::TogglePin(card_pin.clone()));
                     }
                     if let Some(save_id) = save_id.clone()
                         && widgets::menu_action(ui, Some(icon::LIBRARY), if saved { "Remove from library" } else { "Save to library" })
@@ -988,9 +1093,19 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.painter().text(base - vec2(0.0, 18.0), Align2::LEFT_BOTTOM, format!("{} subscribers", compact(s)), theme::regular(14.0), theme::text_dim());
     }
     ui.add_space(18.0);
+    let artist_target = Target::Artist(id.to_owned());
+    let is_pinned = app.is_pinned(&artist_target);
+    let artist_pin_card = Card {
+        title: name.clone(),
+        subtitle: a.subscribers.map(|s| format!("{} subscribers", compact(s))).unwrap_or_else(|| "Artist".to_owned()),
+        thumbs: a.banner.clone(),
+        target: artist_target.clone(),
+        round: true,
+        links: Vec::new(),
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        play_pill(ui, acts, &Target::Artist(id.to_owned()), top);
+        play_pill(ui, acts, &artist_target, top);
         if pill(ui, "Shuffle", Some(icon::SHUFFLE), false).clicked() && !top.is_empty() {
             let mut t = top.clone();
             super::shuffle(&mut t);
@@ -1000,6 +1115,9 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             && pill(ui, "Radio", Some(icon::RADIO), false).clicked() {
                 acts.push(Action::Radio(first.clone()));
             }
+        if pill(ui, if is_pinned { "Pinned" } else { "Pin" }, Some(if is_pinned { icon::PIN_OFF } else { icon::PIN }), is_pinned).clicked() {
+            acts.push(Action::TogglePin(artist_pin_card));
+        }
     });
     if !top.is_empty() {
         ui.add_space(26.0);
@@ -1250,12 +1368,20 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             );
             ui.add_space(10.0);
         }
-        if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
-            crate::downloads::open_folder();
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+            if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
+                crate::downloads::open_folder();
+            }
+            let off_lbl = if app.offline_mode { "Offline mode: On" } else { "Offline mode" };
+            if pill(ui, off_lbl, Some(icon::DOWNLOAD), app.offline_mode).clicked() {
+                app.actions.push(Action::SetOffline(!app.offline_mode));
+            }
+        });
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
         if pill(ui, "Play", Some(icon::PLAY), true).clicked() {
             app.actions.push(Action::Play(songs.clone(), 0));
         }
@@ -1266,6 +1392,10 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
         }
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
+        }
+        let off_lbl = if app.offline_mode { "Offline mode: On" } else { "Offline mode" };
+        if pill(ui, off_lbl, Some(icon::DOWNLOAD), app.offline_mode).clicked() {
+            app.actions.push(Action::SetOffline(!app.offline_mode));
         }
     });
     ui.add_space(12.0);
@@ -1452,7 +1582,7 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
         super::transfer::settings_section(app, ui);
     }
     if show(SettingsCat::System) {
-        settings_downloads(ui);
+        settings_downloads(app, ui);
         settings_window(app, ui);
         section_label(ui, "Network", None);
         settings_card(ui, |ui| network(app, ui));
@@ -1791,7 +1921,7 @@ fn live_sources(app: &App) -> String {
 }
 
 /// Settings › Downloads.
-fn settings_downloads(ui: &mut Ui) {
+fn settings_downloads(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Downloads", None);
     if settings_group_shown(ui) {
         ui.label(
@@ -1802,6 +1932,13 @@ fn settings_downloads(ui: &mut Ui) {
         ui.add_space(12.0);
     }
     settings_card(ui, |ui| {
+        setting_row(ui, "Offline mode", Some("Only play downloaded songs directly from your computer without streaming or looking up tracks online."), |ui| {
+            let mut off = app.offline_mode;
+            if toggle(ui, &mut off, "Offline mode").changed() {
+                app.actions.push(Action::SetOffline(off));
+            }
+        });
+        divider(ui);
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, "Download folder", Some(&folder), |ui| {
             if pill(ui, "Change", None, false).clicked() {

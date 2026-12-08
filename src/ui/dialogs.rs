@@ -22,6 +22,16 @@ impl App {
             }
             return;
         }
+        if let Some(Dialog::LyricsCard(mut state)) = self.dialog.take() {
+            let (close, toast) = super::quote_card::show(&mut state, ctx);
+            if !close {
+                self.dialog = Some(Dialog::LyricsCard(state));
+            }
+            if let Some(msg) = toast {
+                self.toast(msg);
+            }
+            return;
+        }
         let Some(mut dialog) = self.dialog.take() else { return };
         let accent = self.accent_color();
         let mut done = false;
@@ -31,6 +41,7 @@ impl App {
             Dialog::EditPlaylist { .. } => "Edit playlist",
             Dialog::ConfirmDelete { .. } => "Delete playlist",
             Dialog::Collaborate { .. } => "Collaborate",
+            Dialog::LyricsCard(_) => "Share lyric card",
         };
         // The same modal card as "Delete playlist?" and the update dialog.
         let modal = egui::Modal::new(egui::Id::unique("playlist-dialog")).frame(notes::surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
@@ -93,6 +104,7 @@ impl App {
                     }
                     Dialog::Collaborate { info, busy, confirm_off, .. } => done = self.collaborate_dialog(ui, info, busy, confirm_off, accent),
                     Dialog::ConfirmDelete { .. } => unreachable!("drawn by confirm_delete"),
+                    Dialog::LyricsCard(_) => unreachable!("drawn by quote_card::show"),
                 }
             });
         });

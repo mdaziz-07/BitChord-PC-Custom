@@ -21,6 +21,7 @@ mod nowplaying;
 mod pages;
 mod playback;
 mod queue;
+mod quote_card;
 mod responses;
 mod shell;
 mod titlebar;
@@ -86,6 +87,12 @@ pub enum NpTab {
     Art,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum QueueTab {
+    UpNext,
+    History,
+}
+
 /// User intents collected while drawing; applied after the frame's UI pass.
 pub enum Action {
     Play(Vec<Track>, usize),
@@ -132,6 +139,18 @@ pub enum Action {
     UpgradeQuality,
     /// A song chosen on the search page as the Spotify transfer's match.
     TransferPick(Track),
+    /// Download all uncached songs from an album or playlist.
+    DownloadAll(Vec<Track>),
+    /// Pin or unpin an album, playlist, or artist on the top of Home.
+    TogglePin(Card),
+    /// Toggle Offline mode (only downloaded tracks play, zero internet).
+    SetOffline(bool),
+    /// Manually reload the Home feed (via the sidebar Refresh Home button).
+    RefreshHome,
+    /// Remove all upcoming tracks after the currently playing track.
+    QueueClear,
+    /// Open the Spotify-style Lyrics Quote Card exporter for the active track.
+    OpenLyricsCard,
 }
 
 enum Dialog {
@@ -142,6 +161,7 @@ enum Dialog {
     /// `info` until it loads; `busy` while a change is on its way; `confirm_off` asks
     /// before turning collaboration off (that removes the collaborators).
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },
+    LyricsCard(quote_card::State),
 }
 
 /// Songs picked in a list for a batch action: Ctrl-click toggles one, Shift-click a range,
@@ -207,6 +227,25 @@ pub struct Channels {
 /// Settings › Network's connection test: not run (`None`), running (`Some(None)`), or
 /// its answer (works, message).
 type ProxyTest = Option<Option<(bool, String)>>;
+
+pub(super) fn target_key(t: &Target) -> String {
+    match t {
+        Target::Album(id) => format!("album:{id}"),
+        Target::Playlist(id) => format!("playlist:{id}"),
+        Target::Artist(id) => format!("artist:{id}"),
+        Target::Song(s) => format!("song:{}", s.id),
+    }
+}
+
+pub(super) fn targets_match(a: &Target, b: &Target) -> bool {
+    match (a, b) {
+        (Target::Album(x), Target::Album(y))
+        | (Target::Playlist(x), Target::Playlist(y))
+        | (Target::Artist(x), Target::Artist(y)) => x == y,
+        (Target::Song(x), Target::Song(y)) => x.id == y.id,
+        _ => false,
+    }
+}
 
 /// A thing opened from a search, shown on the search landing with its artwork.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -484,10 +523,14 @@ pub struct App {
     np_open: bool,
     np_tab: NpTab,
     queue_open: bool,
+    pub(super) queue_tab: QueueTab,
+    pub(super) played_open: bool,
     pub(super) home_lyrics_open: bool,
     fullscreen: bool,
     pub fullscreen_show_info: bool,
     pub window_fullscreen: bool,
+    pub(super) last_pointer_pos: Option<egui::Pos2>,
+    pub(super) last_pointer_move: f64,
     /// The mini player: the window shrunk to a strip.
     mini: mini::Mini,
     /// Every source's lyrics for the current song (by video ID).
@@ -577,6 +620,8 @@ pub struct App {
     jam_open: bool,
     actions: Vec<Action>,
     downloads_active: Vec<ActiveDownload>,
+    pub(super) pins: Vec<Card>,
+    pub(super) offline_mode: bool,
     dialog: Option<Dialog>,
     share_pending: Option<String>,
     smoke: Option<String>,
@@ -653,6 +698,9 @@ impl App {
         let show_nerd_stats = get("show_nerd_stats").is_some_and(|v| v == "1");
         let disable_direct_stream = get("disable_direct_stream").is_some_and(|v| v == "1");
         backend.set_disable_direct_stream(disable_direct_stream);
+        let offline_mode = get("offline_mode").is_some_and(|v| v == "1");
+        backend.set_offline(offline_mode);
+        let pins: Vec<Card> = get("pinned_items").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         backend.request(Req::Home(None));
         if logged_in {
             backend.request(Req::Library);
@@ -845,10 +893,14 @@ impl App {
             np_open: false,
             np_tab: if get("np_art").is_some_and(|v| v == "1") { NpTab::Art } else { NpTab::Lyrics },
             queue_open: false,
+            queue_tab: QueueTab::UpNext,
+            played_open: false,
             home_lyrics_open: false,
             fullscreen: false,
             fullscreen_show_info: get("fullscreen_show_info").is_some_and(|v| v == "1"),
             window_fullscreen: false,
+            last_pointer_pos: None,
+            last_pointer_move: 0.0,
             mini: mini::Mini::load(get),
             lyrics: None,
             lyrics_extras: None,
@@ -867,6 +919,8 @@ impl App {
             toast: None,
             actions: Vec::new(),
             downloads_active: Vec::new(),
+            pins,
+            offline_mode,
             dialog: None,
             share_pending: None,
             smoke: None,
@@ -946,8 +1000,10 @@ impl App {
     fn go(&mut self, page: Page) {
         self.np_open = false;
         if page == self.page {
-            // Clicking the page you're on refreshes it.
-            self.refresh();
+            // Switching/re-clicking Home keeps the loaded feed untouched; only Refresh reloads Home.
+            if page != Page::Home {
+                self.refresh();
+            }
             return;
         }
         // Leaving a page deloads its motion clips: no decoder keeps running unseen.
@@ -1007,10 +1063,11 @@ impl App {
             self.lists.move_to_front(&id);
         }
         let req = match &self.page.clone() {
-            Page::Home if !self.home_loading => {
+            Page::Home if self.home.is_none() && !self.home_loading => {
                 self.home_loading = true;
                 Some(Req::Home(None))
             }
+            Page::Home => None,
             Page::New => Some(Req::Explore(self.preferred_artist_ids())),
             // The empty search is the page's landing state: nothing to ask for.
             Page::Search(q) if !q.trim().is_empty() && self.search.as_ref().is_none_or(|s| &s.query != q) => Some(Req::Search(q.clone())),
@@ -1353,6 +1410,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         let now = ctx.input(|i| i.time);
+        let ptr_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+        let ptr_act = ctx.input(|i| i.pointer.any_down() || i.smooth_scroll_delta != egui::Vec2::ZERO);
+        if ptr_pos != self.last_pointer_pos || ptr_act {
+            self.last_pointer_pos = ptr_pos;
+            self.last_pointer_move = now;
+        }
         let vol = self.audio.volume();
         if self.last_vol >= 0.0 && (self.last_vol - vol).abs() > 0.005 {
             self.vol_pop_until = now + 1.8;
@@ -1377,7 +1440,11 @@ impl eframe::App for App {
             self.chrome_applied = Some(look.id.clone());
         }
         let accent = self.accent_color();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("accent"), accent);
+            let pinned: HashSet<String> = self.pins.iter().map(|c| target_key(&c.target)).collect();
+            d.insert_temp(egui::Id::unique("pinned-targets"), pinned);
+        });
         let app_style = &look.app;
         // Once now playing has slid all the way up it hides everything but the player
         // bar, so the pages and the full-screen background under it aren't drawn.
@@ -1506,6 +1573,22 @@ impl eframe::App for App {
         // Back from the mini player.
         self.mini.fade_in(&ctx, now, shell::base_color(self));
 
+        // Auto-hide pointer after 2.5s idle in Now Playing or Full Screen when no menu/dialog is active.
+        if (self.fullscreen || self.window_fullscreen || (self.np_open && self.current().is_some()))
+            && self.dialog.is_none()
+            && self.notes_dialog.is_none()
+            && self.whats_new.is_none()
+            && !ctx.data(|d| d.get_temp::<f64>(egui::Id::unique("keep-cursor")).is_some_and(|t| (now - t).abs() < 0.25))
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            let idle = now - self.last_pointer_move;
+            if idle >= 2.5 {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64((2.55 - idle).max(0.05)));
+            }
+        }
+
         if dev_var("YTM_THEME_TOUR").is_some() {
             self.theme_tour(&ctx, now);
         } else {
@@ -1632,6 +1715,10 @@ impl eframe::App for App {
         storage.set_string("prefer_atmos", b(self.prefer_atmos));
         storage.set_string("show_nerd_stats", b(self.show_nerd_stats));
         storage.set_string("disable_direct_stream", b(self.disable_direct_stream));
+        storage.set_string("offline_mode", b(self.offline_mode));
+        if let Ok(json) = serde_json::to_string(&self.pins) {
+            storage.set_string("pinned_items", json);
+        }
         storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("automix", b(self.automix));

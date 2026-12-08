@@ -486,9 +486,21 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
     // contains_pointer, not hovered: the play / ⋯ buttons on top take the hover, and the
     // card must stay "hovered" while the pointer or menu is on them.
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, 0.22);
-    let img = Rect::from_min_size(rect.min, Vec2::splat(width));
-    let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
-    paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
+    let base_img = Rect::from_min_size(rect.min, Vec2::splat(width));
+    let lift = 1.0 + 0.02 * h * theme::hover_k();
+    let img = Rect::from_center_size(base_img.center(), base_img.size() * lift);
+    let radius = if c.round { img.width() / 2.0 } else { (theme::card_radius() * lift).min(img.width() / 2.0) };
+    if h > 0.01 {
+        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+        let glow = egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 1,
+            color: theme::with_alpha(accent, 0.22 * h * theme::hover_k()),
+        };
+        ui.painter().add(glow.as_shape(img, CornerRadius::same(radius.min(255.0) as u8)));
+    }
+    paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.05 * h * theme::hover_k());
     // The motion sleeve plays over the still, under the hover shade and play button.
     if let Some(s) = sprite {
         paint_motion(ui, img, radius, s);
@@ -533,8 +545,8 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
     let tcolor = theme::text();
     let title = galley_wrapped(ui, &c.title, theme::semibold(14.5), tcolor, width, 2);
     let title_h = title.size().y;
-    ui.painter().galley(pos2(rect.left(), img.bottom() + 10.0), title, tcolor);
-    let sub_y = img.bottom() + 14.0 + title_h;
+    ui.painter().galley(pos2(rect.left(), base_img.bottom() + 10.0), title, tcolor);
+    let sub_y = base_img.bottom() + 14.0 + title_h;
     linked_text(ui, pos2(rect.left(), sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::text_dim(), width, acts);
 
     if play_hit {
@@ -560,41 +572,51 @@ pub fn featured_card(ui: &mut Ui, c: &Card, width: f32, height: f32, liked: bool
     let menu_open = ui.ctx().data(|d| d.get_temp::<bool>(menu_open_key).unwrap_or(false));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, 0.22);
     let radius = theme::card_radius().max(10.0);
+    let lift = 1.0 + 0.02 * h * theme::hover_k();
+    let draw = Rect::from_center_size(rect.center(), rect.size() * lift);
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let glow = egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 38,
+        spread: 2,
+        color: theme::with_alpha(accent, (0.20 + 0.18 * h) * theme::hover_k().max(0.5)),
+    };
+    ui.painter().add(glow.as_shape(draw, CornerRadius::same(radius.min(255.0) as u8)));
 
-    ui.painter().rect_filled(rect, radius, theme::glass(0.07));
-    let px = fetch_px((rect.width().max(rect.height()) * ui.ctx().pixels_per_point()) as u32);
+    ui.painter().rect_filled(draw, radius, theme::glass(0.07));
+    let px = fetch_px((draw.width().max(draw.height()) * ui.ctx().pixels_per_point()) as u32);
     if let Some(t) = pick_thumb(&c.thumbs, px.min(544)) {
         let mut uv = t.square_uv();
-        let aspect = rect.width() / rect.height().max(1.0);
+        let aspect = draw.width() / draw.height().max(1.0);
         let size = if aspect >= 1.0 { vec2(uv.width(), uv.height() / aspect) } else { vec2(uv.width() * aspect, uv.height()) };
         let zoom = 1.0 + 0.05 * h * theme::hover_k();
         uv = Rect::from_center_size(uv.center(), size / zoom);
         let url = steady_url(ui.ctx(), &t.url, px);
-        paint_remote(ui, &url, rect, radius, uv, Color32::WHITE);
+        paint_remote(ui, &url, draw, radius, uv, Color32::WHITE);
     } else {
-        icon_at(ui, rect.center(), icon::MUSIC, 32.0, theme::text_faint());
+        icon_at(ui, draw.center(), icon::MUSIC, 32.0, theme::text_faint());
     }
     // Bottom dark gradient for legible overlay text.
-    let grad_r = Rect::from_min_max(pos2(rect.left(), rect.top() + rect.height() * 0.35), rect.max);
+    let grad_r = Rect::from_min_max(pos2(draw.left(), draw.top() + draw.height() * 0.35), draw.max);
     super::shell::vgradient(ui.painter(), grad_r, Color32::TRANSPARENT, Color32::from_black_alpha(210));
     if h > 0.0 {
-        ui.painter().rect_filled(rect, radius, theme::shade(0.18 * h));
+        ui.painter().rect_filled(draw, radius, theme::shade(0.18 * h));
     }
 
     let pad_x = 14.0;
-    let text_w = (rect.width() - 2.0 * pad_x).max(40.0);
+    let text_w = (draw.width() - 2.0 * pad_x).max(40.0);
     let title_g = galley_wrapped(ui, &c.title, theme::bold(15.5), Color32::WHITE, text_w, 2);
-    let title_y = rect.bottom() - 12.0 - title_g.size().y;
-    ui.painter().galley(pos2(rect.left() + pad_x, title_y), title_g, Color32::WHITE);
+    let title_y = draw.bottom() - 12.0 - title_g.size().y;
+    ui.painter().galley(pos2(draw.left() + pad_x, title_y), title_g, Color32::WHITE);
     if !c.subtitle.is_empty() {
-        text_at(ui, pos2(rect.left() + pad_x, title_y - 19.0), &c.subtitle, theme::regular(12.5), Color32::from_white_alpha(205), text_w);
+        text_at(ui, pos2(draw.left() + pad_x, title_y - 19.0), &c.subtitle, theme::regular(12.5), Color32::from_white_alpha(205), text_w);
     }
 
     let active = active_state(ui, &c.target);
     let ph_vis = if active.is_some() { 1.0 } else { h };
     let mut play_hit = false;
     if ph_vis > 0.01 {
-        let center = rect.right_top() + vec2(-64.0, 24.0);
+        let center = draw.right_top() + vec2(-64.0, 24.0);
         let prect = Rect::from_center_size(center, Vec2::splat(32.0));
         let p = ui.interact(prect, resp.id.with("play"), Sense::click());
         let playing = active == Some(true);
@@ -604,7 +626,7 @@ pub fn featured_card(ui: &mut Ui, c: &Card, width: f32, height: f32, liked: bool
         play_pause_glyph(ui, center, 7.5, theme::with_alpha(Color32::WHITE, ph_vis), playing);
         play_hit = p.clicked();
     }
-    let more_center = rect.right_top() + vec2(-24.0, 24.0);
+    let more_center = draw.right_top() + vec2(-24.0, 24.0);
     let more_rect = Rect::from_center_size(more_center, Vec2::splat(32.0));
     let more = ui.interact(more_rect, resp.id.with("more"), if h > 0.01 { Sense::click() } else { Sense::hover() });
     let more = named(more, "Options").on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -646,6 +668,13 @@ pub(crate) fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, acts: &mut 
             }
             if menu_action(ui, None, "Open") {
                 acts.push(Action::Open(t.clone()));
+            }
+            let pinned = ui.ctx().data(|d| {
+                d.get_temp::<std::collections::HashSet<String>>(egui::Id::unique("pinned-targets"))
+                    .is_some_and(|set| set.contains(&super::target_key(t)))
+            });
+            if menu_action(ui, Some(if pinned { icon::PIN_OFF } else { icon::PIN }), if pinned { "Unpin from Home" } else { "Pin to Home" }) {
+                acts.push(Action::TogglePin(c.clone()));
             }
             ui.separator();
             if menu_action(ui, None, "Copy link") {

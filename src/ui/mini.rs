@@ -705,11 +705,6 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
             let lresp = named(lresp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
             let lh = theme::anim_bool(&ctx, lresp.id.with("h"), lresp.hovered(), 0.15);
             let pop = theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3);
-            // A liked song keeps a soft disc behind its star, as the player bar's does.
-            let disc = (0.17 * pop + 0.10 * lh).min(0.30);
-            if disc > 0.0 {
-                ui.painter().circle_filled(lpos, 16.0, theme::glass(disc));
-            }
             let size = 18.0 * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
             let tint = theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), lh), app.accent_color(), pop);
             glyphs::draw(ui, lpos, size, glyphs::STAR, tint);
