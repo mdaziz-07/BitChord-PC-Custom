@@ -477,10 +477,8 @@ fn pinned_shortcuts(app: &mut App, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let p = ui.painter();
         let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
         widgets::icon_at(ui, ir.center(), icon::PIN, 11.5, theme::text_faint());
-        let _ = p;
         ui.label(RichText::new("PINNED").font(theme::semibold(11.0)).color(theme::text_faint()));
     });
     ui.add_space(6.0);

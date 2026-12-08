@@ -875,7 +875,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         ui.interact(cap, ui.id().with("player-cap"), Sense::hover());
     }
     let ctx = ui.ctx().clone();
-    let light_bar = theme::is_light(&ctx);
+    let light_bar = theme::light();
     widgets::soft_shadow(ui, cap, H / 2.0, 22.0, 0.36);
     // Liquid Glass capsule floating over the bottom of the screen.
     ui.painter().rect_filled(cap, H / 2.0, theme::panel(if light_bar { 0.62 } else { 0.50 }));
