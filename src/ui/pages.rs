@@ -326,7 +326,7 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
     let all = !picked.is_empty() && picked.len() == n;
     let all_liked = !picked.is_empty() && picked.iter().all(|t| app.liked.contains(&t.id));
     // Labelled buttons when there's room, icons with tooltips when the window is narrow.
-    let wide = area.width() > 820.0;
+    let wide = area.width() > 920.0;
     let button = |ui: &mut Ui, label: &str, glyph: char, primary: bool| {
         if wide { pill(ui, label, Some(glyph), primary) } else { widgets::icon_button(ui, glyph, 18.0, label, false) }
     };
@@ -361,6 +361,9 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
                             }
                             if button(ui, "Add to queue", icon::LIST_MUSIC, false).clicked() {
                                 acts.extend(picked.iter().cloned().map(Action::Enqueue));
+                            }
+                            if button(ui, "Download", icon::DOWNLOAD, false).clicked() {
+                                acts.push(Action::DownloadAll(picked.clone()));
                             }
                         }
                         toggle_all = button(ui, if all { "Select none" } else { "Select all" }, icon::LIST_CHECKS, false).clicked();
@@ -466,55 +469,90 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
 }
 
-/// Compact top-of-Home quick-launch row for pinned albums, artists, and playlists.
+/// Rich frosted-glass quick-launch cards at the top of Home for pinned artists, albums & playlists.
 fn pinned_shortcuts(app: &mut App, ui: &mut Ui) {
     let pins = app.pins.clone();
     if pins.is_empty() {
         return;
     }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let p = ui.painter();
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+        widgets::icon_at(ui, ir.center(), icon::PIN, 11.5, theme::text_faint());
+        let _ = p;
+        ui.label(RichText::new("PINNED").font(theme::semibold(11.0)).color(theme::text_faint()));
+    });
+    ui.add_space(6.0);
     let avail = ui.available_width();
-    let gap = 12.0;
-    let cols = if avail >= 920.0 {
+    let gap = 14.0;
+    let cols = if avail >= 960.0 {
         4
-    } else if avail >= 620.0 {
+    } else if avail >= 660.0 {
         3
     } else {
         2
     };
-    let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(150.0);
-    let tile_h = 52.0;
+    let tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(175.0);
+    let tile_h = 66.0;
     let shown = pins.len().min(8);
     let acts = &mut app.actions;
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
     for row in pins[..shown].chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for c in row {
                 let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
                 let resp = widgets::named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.16);
-                let r = 8.0;
-                ui.painter().rect_filled(rect, r, theme::glass(0.08 + 0.08 * h));
-                ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, theme::glass(0.07 + 0.08 * h)), egui::StrokeKind::Inside);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), 0.18);
+                let active = widgets::active_state(ui, &c.target);
+                let lift = 1.0 + 0.02 * h * theme::hover_k();
+                let draw = Rect::from_center_size(rect.center(), rect.size() * lift);
+                let r = 12.0;
 
-                let art = Rect::from_min_size(rect.min + vec2(4.0, 4.0), Vec2::splat(tile_h - 8.0));
-                let art_r = if c.round { art.width() / 2.0 } else { 6.0 };
+                if h > 0.01 || active.is_some() {
+                    let g_a = (0.14 + 0.18 * h).min(0.32);
+                    let sh = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 1, color: theme::with_alpha(accent, g_a) };
+                    ui.painter().add(sh.as_shape(draw, egui::CornerRadius::same(r as u8)));
+                }
+                ui.painter().rect_filled(draw, r, theme::glass(0.08 + 0.08 * h));
+                let tint_w = Rect::from_min_size(draw.min, vec2(draw.width() * 0.55, draw.height()));
+                super::shell::hgradient(ui.painter(), tint_w, theme::with_alpha(accent, 0.11 + 0.09 * h), Color32::TRANSPARENT);
+                ui.painter().rect_stroke(draw, r, egui::Stroke::new(1.0, theme::glass(0.14 + 0.14 * h)), egui::StrokeKind::Inside);
+                ui.painter().hline(draw.x_range().shrink(14.0), draw.top() + 1.0, egui::Stroke::new(1.0, Color32::from_white_alpha((32.0 + 36.0 * h) as u8)));
+
+                let art = Rect::from_min_size(draw.min + vec2(7.0, 7.0), Vec2::splat(draw.height() - 14.0));
+                let art_r = if c.round { art.width() / 2.0 } else { 8.0 };
                 widgets::paint_cover(ui, art, &c.thumbs, art_r, 1.0);
+                if c.round {
+                    ui.painter().circle_stroke(art.center(), art.width() / 2.0, egui::Stroke::new(1.2, theme::glass(0.24 + 0.20 * h)));
+                }
 
-                let play_w = if h > 0.05 { 34.0 } else { 0.0 };
-                let text_x = art.right() + 10.0;
-                let text_w = (rect.right() - 10.0 - play_w - text_x).max(30.0);
-                let g = widgets::galley(ui, &c.title, theme::semibold(13.5), theme::text(), text_w);
-                ui.painter().galley(pos2(text_x, rect.center().y - g.size().y / 2.0), g, theme::text());
+                let play_w = if h > 0.05 || active.is_some() { 38.0 } else { 14.0 };
+                let text_x = art.right() + 12.0;
+                let text_w = (draw.right() - 12.0 - play_w - text_x).max(30.0);
+                let title_g = widgets::galley(ui, &c.title, theme::semibold(14.5), theme::text(), text_w);
+                let kind_lbl = match &c.target {
+                    Target::Artist(_) => "Artist",
+                    Target::Album(_) => "Album",
+                    Target::Playlist(_) => "Playlist",
+                    Target::Song(_) => "Song",
+                };
+                let sub = if c.subtitle.trim().is_empty() { kind_lbl } else { c.subtitle.as_str() };
+                let sub_g = widgets::galley(ui, sub, theme::regular(12.0), theme::text_dim(), text_w);
+                let stack_h = title_g.size().y + 2.0 + sub_g.size().y;
+                let top_y = draw.center().y - stack_h / 2.0;
+                ui.painter().galley(pos2(text_x, top_y), title_g, theme::text());
+                ui.painter().galley(pos2(text_x, top_y + stack_h - sub_g.size().y), sub_g, theme::text_dim());
 
-                if h > 0.05 {
-                    let pc = pos2(rect.right() - 20.0, rect.center().y);
-                    let pr = Rect::from_center_size(pc, Vec2::splat(28.0));
+                let ph = if active.is_some() { 1.0 } else { h };
+                if ph > 0.05 {
+                    let pc = pos2(draw.right() - 22.0, draw.center().y);
+                    let pr = Rect::from_center_size(pc, Vec2::splat(30.0));
                     let presp = widgets::named(ui.interact(pr, resp.id.with("play"), Sense::click()), "Play").on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let ph = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.12);
-                    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-                    ui.painter().circle_filled(pc, 13.0 + 1.0 * ph, theme::with_alpha(accent, h));
-                    let active = widgets::active_state(ui, &c.target);
-                    widgets::play_pause_glyph(ui, pc, 6.2, theme::with_alpha(Color32::WHITE, h), active == Some(true));
+                    let p_hov = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.12);
+                    ui.painter().circle_filled(pc, 14.0 + 1.5 * p_hov, theme::with_alpha(accent, ph));
+                    widgets::play_pause_glyph(ui, pc, 6.8, theme::with_alpha(Color32::WHITE, ph), active == Some(true));
                     if presp.clicked() {
                         match &c.target {
                             _ if active.is_some() => acts.push(Action::TogglePlay),
@@ -872,19 +910,6 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     super::shuffle(&mut t);
                     acts.push(Action::Play(t, 0));
                 }
-                if !tracks.is_empty() {
-                    let label = if undownloaded == 0 {
-                        "Downloaded"
-                    } else if all_downloading {
-                        "Downloading…"
-                    } else {
-                        "Download all"
-                    };
-                    let glyph = if undownloaded == 0 { icon::CHECK } else { icon::DOWNLOAD };
-                    if pill(ui, label, Some(glyph), false).clicked() && undownloaded > 0 && !all_downloading {
-                        acts.push(Action::DownloadAll(tracks.clone()));
-                    }
-                }
                 if circle_action(ui, CircleGlyph::Char(icon::SEARCH), "Search in this list", filter_on).clicked() {
                     toggle_search = true;
                 }
@@ -932,6 +957,22 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     }
                     ui.add_space(3.0);
                 });
+                if !tracks.is_empty() {
+                    let tip = if undownloaded == 0 {
+                        "All songs downloaded"
+                    } else if all_downloading {
+                        "Downloading…"
+                    } else {
+                        "Download all"
+                    };
+                    let glyph = if undownloaded == 0 { icon::CHECK } else { icon::DOWNLOAD };
+                    if circle_action(ui, CircleGlyph::Char(glyph), tip, undownloaded == 0 || all_downloading).clicked()
+                        && undownloaded > 0
+                        && !all_downloading
+                    {
+                        acts.push(Action::DownloadAll(tracks.clone()));
+                    }
+                }
             });
             if toggle_search {
                 let closing = app.coll_search.as_ref().is_some_and(|(fid, _)| fid == id);

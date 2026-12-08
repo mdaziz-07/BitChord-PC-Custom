@@ -956,7 +956,8 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
     let resp = named(resp, "Options").on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     if open {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), ui.input(|i| i.time)));
+        let t = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), t));
     }
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
     ui.painter().circle_filled(rect.center(), 17.0, theme::with_alpha(theme::glass(0.09 + 0.07 * h), alpha));
@@ -1102,51 +1103,85 @@ fn menu_divider(ui: &mut Ui) {
     ui.add_space(5.0);
 }
 
-/// Compact glass sound pill in the Now Playing header (left of Full screen).
-fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
+/// Compact volume icon sized like the full screen button; smoothly expands on hover into a slider pill.
+fn sound_pill(app: &mut App, ui: &mut Ui, now: f64) {
     let vol = app.audio.volume();
-    let (pill, _) = ui.allocate_exact_size(vec2(160.0, 30.0), Sense::hover());
-    let hovered = ui.rect_contains_pointer(pill);
-    let h = theme::anim_bool(ui.ctx(), "np-header-sound-h", hovered, 0.14);
-    let r = pill.height() / 2.0;
-    ui.painter().rect_filled(pill, r, theme::glass(0.08 + 0.06 * h));
-    ui.painter().rect_stroke(pill, r, egui::Stroke::new(1.0, theme::glass(0.14 + 0.08 * h)), egui::StrokeKind::Inside);
+    let open_id = ui.scope_id().with("np-header-sound-open");
+    let was_open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let reveal_id = egui::Id::unique("np-header-sound-reveal");
+    let prev_reveal = ui.ctx().data(|d| d.get_temp::<f32>(reveal_id).unwrap_or(0.0));
+    let full_w = 164.0;
+    let collapsed_w = 36.0;
+    let cur_w = collapsed_w + (full_w - collapsed_w) * prev_reveal;
+    let (pill, _) = ui.allocate_exact_size(vec2(cur_w, 36.0), Sense::hover());
 
-    let step = glyphs::volume_step(vol);
-    let mute_rect = Rect::from_center_size(pos2(pill.left() + 17.0, pill.center().y), Vec2::splat(26.0));
+    let mute_rect = Rect::from_center_size(pos2(pill.right() - 18.0, pill.center().y), Vec2::splat(36.0));
+    let hover = |r: Rect| ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
+    let v_open = hover(mute_rect)
+        || ui.rect_contains_pointer(mute_rect)
+        || (was_open && (hover(pill.expand2(vec2(6.0, 6.0))) || ui.input(|i| i.pointer.any_down())))
+        || now < app.vol_pop_until;
+    ui.data_mut(|d| d.insert_temp(open_id, v_open));
+    if v_open != was_open {
+        ui.ctx().request_repaint();
+    }
+    let reveal = theme::anim_bool(ui.ctx(), "np-header-sound-reveal-anim", v_open, 0.16);
+    ui.ctx().data_mut(|d| d.insert_temp(reveal_id, reveal));
+
     let mresp = named(ui.interact(mute_rect, ui.scope_id().with("np-sound-mute"), Sense::click()), "Mute")
         .on_hover_text(format!("Volume {}%", (vol * 100.0).round()))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    glyphs::draw(ui, mute_rect.center(), 15.0, glyphs::VOLUME[step], theme::lerp_color(theme::text_dim(), Color32::WHITE, h));
+    let mh = theme::anim_bool(ui.ctx(), mresp.id.with("h"), mresp.hovered(), 0.14);
+
+    if reveal > 0.02 {
+        let r = pill.height() / 2.0;
+        ui.painter().rect_filled(pill, r, theme::glass(0.11 * reveal));
+        ui.painter().rect_stroke(pill, r, egui::Stroke::new(1.0, theme::glass(0.20 * reveal)), egui::StrokeKind::Inside);
+    } else if mh > 0.0 {
+        ui.painter().circle_filled(mute_rect.center(), 18.0, theme::glass(0.10 * mh));
+    }
+
+    let step = glyphs::volume_step(vol);
+    let press = if mresp.is_pointer_button_down_on() { 0.9 } else { 1.0 };
+    let icon_col = theme::lerp_color(theme::text_dim(), Color32::WHITE, mh.max(0.15 * reveal));
+    glyphs::draw(ui, mute_rect.center(), 20.0 * press, glyphs::VOLUME[step], icon_col);
     if mresp.clicked() {
         super::shell::toggle_mute(app, ui.ctx());
         app.last_vol = app.audio.volume();
     }
 
-    let track_r = Rect::from_min_max(pos2(mute_rect.right() + 4.0, pill.center().y - 2.0), pos2(pill.right() - 48.0, pill.center().y + 2.0));
-    let hit = track_r.expand2(vec2(4.0, 10.0));
-    let sresp = ui.interact(hit, ui.scope_id().with("np-sound-slider"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    sresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
-    ui.painter().rect_filled(track_r, 2.0, theme::glass(0.18));
-    let anim_vol = if sresp.dragged() {
-        vol
-    } else {
-        ui.ctx().animate_value_with_time(ui.scope_id().with("np-header-anim-vol"), vol, 0.15).clamp(0.0, 1.0)
-    };
-    if (anim_vol - vol).abs() > 0.002 {
-        ui.ctx().request_repaint();
+    if reveal > 0.35 && cur_w > 96.0 {
+        let sa = ((reveal - 0.35) / 0.65).clamp(0.0, 1.0);
+        let track_r = Rect::from_min_max(pos2(pill.left() + 44.0, pill.center().y - 2.0), pos2(mute_rect.left() - 6.0, pill.center().y + 2.0));
+        if track_r.width() >= 24.0 {
+            let hit = track_r.expand2(vec2(4.0, 12.0));
+            let sresp = ui.interact(hit, ui.scope_id().with("np-sound-slider"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            sresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
+            ui.painter().rect_filled(track_r, 2.0, theme::with_alpha(Color32::WHITE, 0.22 * sa));
+            let anim_vol = if sresp.dragged() {
+                vol
+            } else {
+                ui.ctx().animate_value_with_time(ui.scope_id().with("np-header-anim-vol"), vol, 0.15).clamp(0.0, 1.0)
+            };
+            if (anim_vol - vol).abs() > 0.002 {
+                ui.ctx().request_repaint();
+            }
+            let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * anim_vol, track_r.height()));
+            ui.painter().rect_filled(fill, 2.0, theme::with_alpha(app.accent_color(), sa));
+            ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 4.5 + 1.0 * sa, theme::with_alpha(Color32::WHITE, sa));
+            if let Some(p) = sresp.interact_pointer_pos()
+                && (sresp.dragged() || sresp.clicked())
+            {
+                let new_v = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
+                app.audio.set_volume(new_v);
+                app.last_vol = new_v;
+            }
+        }
+        let pct = format!("{:.0}%", (vol * 100.0).round());
+        ui.painter().text(pos2(pill.left() + 23.0, pill.center().y), egui::Align2::CENTER_CENTER, pct, theme::semibold(11.0), theme::with_alpha(Color32::WHITE, 0.85 * sa));
     }
-    let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * anim_vol, track_r.height()));
-    ui.painter().rect_filled(fill, 2.0, app.accent_color());
-    ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 4.5 + 1.0 * h, Color32::WHITE);
-    if let Some(p) = sresp.interact_pointer_pos()
-        && (sresp.dragged() || sresp.clicked())
-    {
-        let new_v = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
-        app.audio.set_volume(new_v);
-        app.last_vol = new_v;
-    }
-    if hovered {
+
+    if v_open {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
             let new_v = (vol + scroll / 600.0).clamp(0.0, 1.0);
@@ -1154,8 +1189,6 @@ fn sound_pill(app: &mut App, ui: &mut Ui, _now: f64) {
             app.last_vol = new_v;
         }
     }
-    let pct = format!("{:.0}%", (vol * 100.0).round());
-    ui.painter().text(pos2(pill.right() - 22.0, pill.center().y), egui::Align2::CENTER_CENTER, pct, theme::semibold(11.0), theme::text_dim());
 }
 
 /// Sleep timer quick row shared by Now Playing ⋯ and the player bar ⋯ menu.
@@ -1356,7 +1389,8 @@ pub(super) fn audio_badge(app: &App, ui: &mut Ui, at: egui::Pos2, small: bool) -
     let resp = named(resp, "Audio quality").on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     if open {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), ui.input(|i| i.time)));
+        let t = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("keep-cursor"), t));
     }
     let hover = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || open, 0.12);
     // Lossless and Atmos wear the song's colour; anything lossy stays quiet.

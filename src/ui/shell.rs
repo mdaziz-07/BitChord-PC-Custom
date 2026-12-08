@@ -875,14 +875,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         ui.interact(cap, ui.id().with("player-cap"), Sense::hover());
     }
     let ctx = ui.ctx().clone();
-    widgets::soft_shadow(ui, cap, H / 2.0, 22.0, 0.34);
+    let light_bar = theme::is_light(&ctx);
+    widgets::soft_shadow(ui, cap, H / 2.0, 22.0, 0.36);
     // Liquid Glass capsule floating over the bottom of the screen.
-    ui.painter().rect_filled(cap, H / 2.0, theme::panel(0.32));
-    ui.painter().rect_filled(cap, H / 2.0, theme::glass(0.11));
+    ui.painter().rect_filled(cap, H / 2.0, theme::panel(if light_bar { 0.62 } else { 0.50 }));
+    ui.painter().rect_filled(cap, H / 2.0, theme::glass(0.13));
     let sheen = Rect::from_min_max(pos2(cap.left() + H * 0.45, cap.top() + 1.5), pos2(cap.right() - H * 0.45, cap.center().y + 6.0));
-    vgradient(ui.painter(), sheen, theme::glass(0.09), Color32::TRANSPARENT);
-    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.28)), egui::StrokeKind::Inside);
-    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, Color32::from_white_alpha(85)));
+    vgradient(ui.painter(), sheen, theme::glass(0.10), Color32::TRANSPARENT);
+    ui.painter().rect_stroke(cap, H / 2.0, egui::Stroke::new(1.0, theme::glass(0.30)), egui::StrokeKind::Inside);
+    ui.painter().hline(cap.x_range().shrink(26.0), cap.top() + 1.0, egui::Stroke::new(1.0, Color32::from_white_alpha(105)));
 
     let status = app.audio.status.clone();
     // An Automix handoff keeps the outgoing song on this strip until the next one is
@@ -908,9 +909,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     let text_r = right_l - 6.0;
     let text_w = (text_r - text_l).max(20.0);
     let ink = |h: f32| {
-        let c = theme::lerp_color(theme::text_dim(), theme::text(), h);
-        if enabled { c } else { c.gamma_multiply(0.45) }
+        let base = if light_bar { theme::text_dim() } else { Color32::from_white_alpha(225) };
+        let hi = if light_bar { theme::text() } else { Color32::WHITE };
+        let c = theme::lerp_color(base, hi, h);
+        if enabled { c } else { c.gamma_multiply(0.50) }
     };
+    let bar_primary = if light_bar { theme::text() } else { Color32::WHITE };
+    let bar_secondary = if light_bar { theme::text_dim() } else { Color32::from_white_alpha(215) };
 
     // Transport: shuffle | previous · play · next | repeat. The glyphs alone carry the
     // state; no button fills.
@@ -1062,7 +1067,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
     };
     let fade = 1.0 - 0.7 * focus;
     let afade = 1.0 - focus;
-    let tr = text_at(ui, pos2(text_l, cy - 15.0), &title, theme::semibold(13.0), theme::with_alpha(theme::text(), fade), text_w);
+    let tr = text_at(ui, pos2(text_l, cy - 15.0), &title, theme::semibold(13.0), theme::with_alpha(bar_primary, fade), text_w);
     if let Some(t) = &track {
         let tre = ui.interact(tr, ui.scope_id().with("bar-title"), Sense::click());
         if named(tre, &t.title).on_hover_text(&t.title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1070,38 +1075,32 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         }
     }
     let mut ax = text_l;
-    let bw = if !narrow { super::nowplaying::audio_badge_icon_width(app, true) } else { 0.0 };
-    let badge_reserve = if bw > 0.0 { bw + 8.0 } else { 0.0 };
     if afade > 0.01 && let Some(t) = &track {
         for (i, a) in t.artists.iter().enumerate() {
             let s = if i + 1 < t.artists.len() { format!("{}, ", a.name) } else { a.name.clone() };
-            let r = text_at(ui, pos2(ax, cy + 2.0), &s, theme::regular(11.5), theme::with_alpha(theme::text_dim(), afade), (text_l + text_w - badge_reserve - ax).max(10.0));
+            let r = text_at(ui, pos2(ax, cy + 2.0), &s, theme::regular(11.5), theme::with_alpha(bar_secondary, afade), (text_l + text_w - ax).max(10.0));
             if let Some(id) = &a.id {
                 let resp = ui.interact(r, ui.scope_id().with(("bar-artist", i)), Sense::click());
                 let resp = named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
-                    ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, theme::text_dim()));
+                    ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, bar_secondary));
                 }
                 if resp.clicked() {
                     app.actions.push(Action::Open(Target::Artist(id.clone())));
                 }
             }
             ax = r.right();
-            if ax > text_l + text_w - badge_reserve {
+            if ax > text_l + text_w {
                 break;
             }
         }
-        if bw > 0.0 && hold.is_none() {
-            let bx = (ax + 6.0 + bw / 2.0).min(text_l + text_w - bw / 2.0);
-            super::nowplaying::audio_badge_icon(app, ui, pos2(bx, cy + 9.0), true);
-        }
     }
     if focus > 0.0 && total > 0.0 {
-        let col = theme::with_alpha(theme::text(), focus);
-        let g = widgets::galley(ui, &fmt_time(pos as u32), theme::semibold(11.5), theme::text(), 80.0);
+        let col = theme::with_alpha(bar_primary, focus);
+        let g = widgets::galley(ui, &fmt_time(pos as u32), theme::semibold(11.5), bar_primary, 80.0);
         ui.painter().galley(pos2(text_l, cy + 2.0), g, col);
         let left = fmt_time((total - pos).max(0.0) as u32);
-        let g = widgets::galley(ui, &format!("-{left}"), theme::semibold(11.5), theme::text(), 80.0);
+        let g = widgets::galley(ui, &format!("-{left}"), theme::semibold(11.5), bar_primary, 80.0);
         ui.painter().galley(pos2(text_r - g.size().x, cy + 2.0), g, col);
     }
 
@@ -1202,7 +1201,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, frosted: bool) {
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let vh = theme::anim_bool(&ctx, vr.id.with("h"), vr.hovered(), 0.15);
     let step = glyphs::volume_step(vol);
-    glyphs::draw(ui, vr.rect.center(), 18.0, glyphs::VOLUME[step], theme::lerp_color(theme::text_dim(), theme::text(), vh));
+    let sound_col = if light_bar {
+        theme::lerp_color(theme::text_dim(), theme::text(), vh)
+    } else {
+        theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, vh)
+    };
+    glyphs::draw(ui, vr.rect.center(), 18.0, glyphs::VOLUME[step], sound_col);
     if vr.clicked() {
         toggle_mute(app, &ctx);
     }
