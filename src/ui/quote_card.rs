@@ -450,16 +450,13 @@ fn layout_single(ctx: &egui::Context, text: &str, font: egui::FontId, color: Col
 }
 
 fn layout_wrapped(ctx: &egui::Context, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let line_h = font.size * 1.32;
     let mut job = LayoutJob::single_section(
         text.to_owned(),
-        egui::TextFormat { font_id: font, color, line_height: Some(font_line_height(&font)), ..Default::default() },
+        egui::TextFormat { font_id: font, color, line_height: Some(line_h), ..Default::default() },
     );
     job.wrap.max_width = max_w;
     ctx.fonts_mut(|f| f.layout_job(job))
-}
-
-fn font_line_height(font: &egui::FontId) -> f32 {
-    font.size * 1.32
 }
 
 fn composite_galley(

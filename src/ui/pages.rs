@@ -792,6 +792,17 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     }
     let px = (232.0 * ui.ctx().pixels_per_point()).round().max(256.0) as u32;
     let sprite = if animated { app.apple_sprite(ui.ctx(), &release, &artist, None, px) } else { None };
+    let target_check = if app.opened(id).is_some_and(|o| o.c.is_album) {
+        Target::Album(id.to_owned())
+    } else {
+        Target::Playlist(id.to_owned())
+    };
+    let is_pinned = app.is_pinned(&target_check);
+    let logged_in = app.logged_in;
+    let saved_in_lib = app.library.as_ref().is_some_and(|l| {
+        l.albums.iter().any(|card| card.target == target_check) || l.playlists.iter().any(|card| card.target == target_check)
+    });
+    let active_dl_ids: std::collections::HashSet<String> = app.downloads_active.iter().map(|d| d.video_id.clone()).collect();
     let Some(o) = app.lists.get(id) else { return };
     let (c, more) = (&o.c, app.receiving(id));
     let acts = &mut app.actions;
@@ -835,10 +846,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             // Liked Music and Episodes for later are the account's own lists: they can't be
             // saved, removed, edited or deleted.
             let auto = matches!(id, "LM" | "SE");
-            let saved = app.library.as_ref().is_some_and(|l| {
-                let cards = if is_album { &l.albums } else { &l.playlists };
-                cards.iter().any(|card| card.target == target)
-            });
+            let saved = saved_in_lib;
             // Saving only applies to someone else's playlist or an album.
             let save_id = if is_album { c.save_id.clone() } else { (!c.owned).then(|| id.to_owned()) };
             let owned = !is_album && c.owned;
@@ -850,13 +858,12 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 round: false,
                 links: c.artists.clone(),
             };
-            let is_pinned = app.is_pinned(&target);
             let undownloaded = tracks.iter().filter(|t| crate::downloads::path(&t.id).is_none()).count();
             let all_downloading = undownloaded > 0
                 && tracks
                     .iter()
                     .filter(|t| crate::downloads::path(&t.id).is_none())
-                    .all(|t| app.downloads_active.iter().any(|d| d.video_id == t.id));
+                    .all(|t| active_dl_ids.contains(&t.id));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
                 play_pill(ui, acts, &target, tracks);
@@ -898,12 +905,12 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
-                    if app.logged_in && !auto && !tracks.is_empty() {
+                    if logged_in && !auto && !tracks.is_empty() {
                         if widgets::menu_action(ui, Some(icon::LIST_CHECKS), if selecting { "Done selecting" } else { "Select" }) {
                             if selecting { stop_select = true } else { start_select = true }
                         }
                     }
-                    if app.logged_in && !auto && (save_id.is_some() || owned) {
+                    if logged_in && !auto && (save_id.is_some() || owned) {
                         ui.separator();
                     }
                     if owned {
@@ -917,7 +924,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                             acts.push(Action::DeletePlaylist);
                         }
                     }
-                    if app.logged_in && !auto && !owned && save_id.is_none() {
+                    if logged_in && !auto && !owned && save_id.is_none() {
                         ui.separator();
                     }
                     if widgets::menu_action(ui, Some(icon::LINK), "Share") {
@@ -1046,6 +1053,8 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     // failing that, the name in type. A lettered artist still has their signature
     // asked for, because it signs the About section below instead of the hero.
     let signature = app.signature_texture(ui.ctx(), &name);
+    let artist_target = Target::Artist(id.to_owned());
+    let is_pinned = app.is_pinned(&artist_target);
     let Some(a) = &app.artist else { return };
     let acts = &mut app.actions;
     let top = &a.top;
@@ -1093,8 +1102,6 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.painter().text(base - vec2(0.0, 18.0), Align2::LEFT_BOTTOM, format!("{} subscribers", compact(s)), theme::regular(14.0), theme::text_dim());
     }
     ui.add_space(18.0);
-    let artist_target = Target::Artist(id.to_owned());
-    let is_pinned = app.is_pinned(&artist_target);
     let artist_pin_card = Card {
         title: name.clone(),
         subtitle: a.subscribers.map(|s| format!("{} subscribers", compact(s))).unwrap_or_else(|| "Artist".to_owned()),
